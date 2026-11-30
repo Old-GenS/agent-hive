@@ -355,6 +355,12 @@ throwing it away.
 So there is no second workflow for it: a failed package update shows up as a red **Test build**,
 which GitHub mails to the repository owner, and the newest passing build is what you promote.
 
+Each test build also starts `bin/hive --version` in bare Debian 11 and 13, Ubuntu 22.04 and 24.04,
+Fedora 45 and AlmaLinux 8 containers with only the documented packages installed
+(`scripts/bundle-start-check.sh`), so a new system library requirement fails the build instead of
+reaching users. If that check fails, add the package in the four places named in the script's
+header: the script, `install-cli.sh`, `install.ps1` and `docs/INSTALL.md`.
+
 ### macOS builds
 
 `.github/workflows/macos-release.yml` (manual dispatch) reuses the `macos-image` workflow on

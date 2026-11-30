@@ -126,6 +126,11 @@ jobs:
           HIVE_BUNDLE_ROOT="$RUNNER_TEMP/bundle/hive-$VERSION" HIVE_ROOTFS="$dest" \
             node scripts/vm-smoke.mjs | tee "$RUNNER_TEMP/smoke.txt"
 
+      - name: Start the bundle on bare distros
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: bash scripts/bundle-start-check.sh "$RUNNER_TEMP/bundle/hive-$VERSION"
+
       # Each build keeps its own tag, and only the newest five survive: enough to promote a build
       # you tested a few days ago, without the pile-up the old nightlies caused.
       - name: Publish the test build

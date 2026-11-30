@@ -1821,6 +1821,7 @@ async function cmdUpdate(args: string[]): Promise<number> {
   const {
     activate,
     bundleRoot,
+    checkStarts,
     compareVersions,
     currentVersion,
     fetchRelease,
@@ -1850,11 +1851,13 @@ async function cmdUpdate(args: string[]): Promise<number> {
   if (wanted !== undefined) {
     process.stdout.write(`hive: installing ${wanted} (you have ${cur})\n`);
     const progress = downloadProgress(`the VM filesystem for ${wanted}`);
+    let installed: string;
     try {
-      await installRelease(rel, { onProgress: progress.onProgress });
+      installed = await installRelease(rel, { onProgress: progress.onProgress });
     } finally {
       progress.done();
     }
+    checkStarts(installed);
     activate(rel.version);
     prune();
     process.stdout.write(`hive: updated ${cur} → ${rel.version} (${wanted})\n`);
@@ -1885,11 +1888,13 @@ async function cmdUpdate(args: string[]): Promise<number> {
   // The VM filesystem is ~700 MB: say so and show it moving, or an update looks frozen.
   process.stdout.write(`hive: updating ${cur} → ${rel.version}\n`);
   const progress = downloadProgress(`the VM filesystem for ${rel.version}`);
+  let installed: string;
   try {
-    await installRelease(rel, { onProgress: progress.onProgress });
+    installed = await installRelease(rel, { onProgress: progress.onProgress });
   } finally {
     progress.done();
   }
+  checkStarts(installed);
   activate(rel.version);
   prune();
   process.stdout.write(`hive: updated ${cur} → ${rel.version}\n`);

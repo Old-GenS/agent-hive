@@ -28,6 +28,7 @@ const root = mkdtempSync(join(tmpdir(), "hive-install-test-"));
 
 const VERSION = "1.2.3";
 const REPO = "o/r";
+const BROKEN_REPO = "o/r-broken";
 // install-cli.sh ships the Linux x86_64 and macOS arm64 releases. On anything else the execution
 // tests are skipped, but the script still has to parse.
 const PLATFORM =
@@ -50,6 +51,23 @@ execFileSync("tar", ["-czf", tarball, "-C", releaseDir, `hive-${VERSION}`]);
 const tarballBytes = readFileSync(tarball);
 const sums = `${createHash("sha256").update(tarballBytes).digest("hex")}  ${APP}\n`;
 writeFileSync(join(releaseDir, "SHA256SUMS"), sums);
+
+// A release whose bundle starts but whose Node.js is missing a shared library: the installer must
+// refuse to link it, leave `current` alone and remove the version directory this run created.
+const BROKEN_VERSION = "1.2.4";
+const BROKEN_APP = `hive-${BROKEN_VERSION}-${PLATFORM || "linux-x86_64"}.tar.gz`;
+const brokenDir = join(root, "broken-release");
+mkdirSync(join(brokenDir, `hive-${BROKEN_VERSION}`, "bin"), { recursive: true });
+writeFileSync(
+  join(brokenDir, `hive-${BROKEN_VERSION}`, "bin", "hive"),
+  "#!/bin/sh\necho 'libexec/node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory' >&2\nexit 127\n",
+  { mode: 0o755 },
+);
+writeFileSync(join(brokenDir, `hive-${BROKEN_VERSION}`, "VERSION"), `${BROKEN_VERSION}\n`);
+const brokenTarball = join(brokenDir, BROKEN_APP);
+execFileSync("tar", ["-czf", brokenTarball, "-C", brokenDir, `hive-${BROKEN_VERSION}`]);
+const brokenBytes = readFileSync(brokenTarball);
+const brokenSums = `${createHash("sha256").update(brokenBytes).digest("hex")}  ${BROKEN_APP}\n`;
 
 // Some sandboxed environments refuse connections to a port that bind(0) handed out, so find a
 // free port by number first and listen on that (the same workaround as test/egress.test.mjs).
@@ -88,9 +106,31 @@ const server = await listen((req, res) => {
     res.end(body);
     return;
   }
+  if (path === `/repos/${BROKEN_REPO}/releases/latest`) {
+    const body = JSON.stringify({
+      tag_name: `v${BROKEN_VERSION}`,
+      assets: [
+        { name: "SHA256SUMS", browser_download_url: `${baseUrl}/broken/SHA256SUMS` },
+        { name: BROKEN_APP, browser_download_url: `${baseUrl}/broken/${BROKEN_APP}` },
+      ],
+    });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(body);
+    return;
+  }
   if (path === "/SHA256SUMS") {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end(sums);
+    return;
+  }
+  if (path === "/broken/SHA256SUMS") {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(brokenSums);
+    return;
+  }
+  if (path === `/broken/${BROKEN_APP}`) {
+    res.writeHead(200, { "Content-Type": "application/gzip" });
+    res.end(brokenBytes);
     return;
   }
   if (path === `/${APP}`) {
@@ -184,6 +224,30 @@ test(
 );
 
 test(
+  "install-cli.sh refuses a version that can't start and leaves current untouched",
+  { skip: !SUPPORTED && `install-cli.sh has no build for ${process.platform}/${process.arch}` },
+  async () => {
+    const { data, env } = installEnv("home-broken", {
+      HIVE_RELEASE_REPO: BROKEN_REPO,
+      HIVE_NO_MODIFY_PATH: "1",
+    });
+    const result = await runInstall(env);
+    assert.equal(result.status, 1, result.stderr);
+    const output = result.stdout + result.stderr;
+    assert.match(output, /libatomic/);
+    assert.match(output, /then run this installer again/);
+    assert.ok(
+      !existsSync(join(data, "agent-hive", "current")),
+      "current was not switched to the version that can't start",
+    );
+    assert.ok(
+      !existsSync(join(data, "agent-hive", "versions", BROKEN_VERSION)),
+      "the version directory this run created was removed",
+    );
+  },
+);
+
+test(
   "install-cli.sh leaves the shell profile alone with HIVE_NO_MODIFY_PATH=1",
   { skip: !SUPPORTED && `install-cli.sh has no build for ${process.platform}/${process.arch}` },
   async () => {
@@ -197,7 +261,7 @@ test(
 
 test("install.ps1 has the Windows installer's pieces", () => {
   const text = readFileSync(installPs1, "utf8");
-  for (const needle of ["Set-StrictMode", "--no-launch", "chpasswd", "nestedVirtualization", "--unregister", "HIVE_WSL_DISTRO"]) {
+  for (const needle of ["Set-StrictMode", "--no-launch", "chpasswd", "nestedVirtualization", "--unregister", "HIVE_WSL_DISTRO", "libatomic1"]) {
     assert.ok(text.includes(needle), `install.ps1 contains ${needle}`);
   }
 });
