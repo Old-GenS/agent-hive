@@ -11,12 +11,15 @@
 # it: npm run build:image:fresh.
 #
 # Packages here are not pinned, so a refresh picks up Debian's security updates (Chromium
-# included) only when podman's layer cache is skipped.
+# included) only when podman's layer cache is skipped. `apt-get upgrade` also updates the packages
+# that came with debian:13-slim (bash, coreutils, zlib, ...), so a fix Debian has published lands
+# in the next build instead of waiting for Docker Hub to republish the base image.
 FROM debian:13-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
       chromium git findutils procps debianutils diffutils \
       ripgrep fd-find jq curl ca-certificates unzip tar gzip xz-utils patch less file tree \
       python3 iputils-ping \
