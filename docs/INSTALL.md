@@ -24,6 +24,10 @@
   | Fedora, RHEL | `sudo dnf install passt` |
   | Arch | `sudo pacman -S passt` |
 
+- **libatomic** (`libatomic1` on Debian/Ubuntu/Mint, `libatomic` on Fedora/RHEL, part of
+  `gcc-libs` on Arch): needed by the bundled Node.js. Most desktops already have it; the
+  installer starts the new version and prints the install command if it is missing.
+
 **macOS**
 
 - **Apple silicon** (M1 or newer) and **macOS 14 or newer**. Intel Macs are not supported.
@@ -148,7 +152,7 @@ inside it and adds a `hive` command to PowerShell. If you already use WSL with U
 instead install into it like on Linux:
 
 ```bash
-sudo apt install -y passt gh wslu
+sudo apt install -y passt gh wslu libatomic1
 sudo usermod -aG kvm $USER        # then run wsl --shutdown in Windows and reopen Ubuntu
 curl -fsSL https://raw.githubusercontent.com/Old-GenS/agent-hive/main/install-cli.sh | sh
 ```
@@ -187,6 +191,9 @@ hive update                       # installs a newer release after checking its 
 hive update --check               # only says whether one is available
 hive update --rollback            # goes back to the previous version
 ```
+
+`hive update` starts the new version once before switching to it. If it can't start, hive stays
+on the current version and prints the install command for the missing library.
 
 How new versions are checked, tested and released: [UPDATES.md](UPDATES.md). Restart a running server afterwards (`hive service restart`, or stop and start `hive serve`). The
 VM filesystem is only downloaded again when a release changes it.

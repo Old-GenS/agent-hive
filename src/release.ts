@@ -14,7 +14,7 @@
  * time, so tests and callers can point the data dir wherever they like.
  */
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   closeSync,
   createReadStream,
@@ -173,6 +173,73 @@ export function compareVersions(a: string, b: string): -1 | 0 | 1 {
  */
 export function isPrerelease(version: string): boolean {
   return /^v?\d+(?:\.\d+)*-(?:nightly|dev|beta)\.\d+$/.test(version);
+}
+
+/** How checkStarts launches the new version; tests pass a stub instead of spawning. */
+export type StartRunner = (file: string, args: string[]) => { status: number | null; output: string };
+
+function runStart(file: string, args: string[]): { status: number | null; output: string } {
+  const result = spawnSync(file, args, { encoding: "utf8", timeout: 30000 });
+  return { status: result.status, output: (result.stdout ?? "") + (result.stderr ?? "") };
+}
+
+function readOsRelease(): string {
+  try {
+    return readFileSync("/etc/os-release", "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/** The two fields of `/etc/os-release` that name the package manager's family. */
+function osReleaseIds(text: string): string {
+  const ids: string[] = [];
+  for (const line of text.split("\n")) {
+    const match = /^(ID|ID_LIKE)=(.*)$/.exec(line.trim());
+    if (match) ids.push(match[2].replace(/^["']|["']$/g, "").toLowerCase());
+  }
+  return ` ${ids.join(" ")} `;
+}
+
+/**
+ * The command that installs `lib` on this system, for the start check's error. Only the library
+ * a current release can be missing (`libatomic.so.1`) has a known package name; anything else
+ * gets a generic hint.
+ */
+export function missingLibraryHint(lib: string, osRelease?: string): string {
+  if (lib === "libatomic.so.1") {
+    const ids = osReleaseIds(osRelease ?? readOsRelease());
+    switch (true) {
+      case /\b(debian|ubuntu)\b/.test(ids):
+        return "sudo apt install libatomic1";
+      case /\b(fedora|rhel|centos)\b/.test(ids):
+        return "sudo dnf install libatomic";
+      case /\barch\b/.test(ids):
+        return "sudo pacman -S gcc-libs";
+      default:
+        break;
+    }
+  }
+  return `your distro's package for ${lib}`;
+}
+
+/**
+ * Start the freshly installed `<versionDir>/bin/hive --version` before hive switches to it. A
+ * bundle whose Node.js needs a system library this computer lacks throws instead of becoming the
+ * current version; the message names the library and the command that installs it.
+ */
+export function checkStarts(versionDir: string, run: StartRunner = runStart): void {
+  const file = join(versionDir, "bin", "hive");
+  const { status, output } = run(file, ["--version"]);
+  if (status === 0) return;
+
+  const first = output.split("\n").slice(0, 5).join("\n");
+  let message = `the new version can't start on this system, so hive stayed on the current one:\n${first}`;
+  const missing = /error while loading shared libraries: (\S+?):/.exec(output);
+  if (missing) {
+    message += `\ninstall the missing library (${missing[1]}) with: ${missingLibraryHint(missing[1])}`;
+  }
+  throw new Error(message);
 }
 
 /** The keyless identities this build trusts: the release workflow on `main`. */

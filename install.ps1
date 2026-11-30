@@ -331,9 +331,9 @@ if ($code -ne 0) {
     throw "hive: writing /etc/wsl.conf failed (exit code $code)"
 }
 
-Write-Step 'Installing passt, gh, wslu, git, curl and ca-certificates (one time)'
+Write-Step 'Installing passt, gh, wslu, git, curl, ca-certificates and libatomic1 (one time)'
 Invoke-Program -FilePath 'wsl.exe' -ArgumentList @('-d', $Distro, '-u', 'root', '--', 'sh', '-c', 'apt-get update') | Out-Null
-Invoke-Program -FilePath 'wsl.exe' -ArgumentList @('-d', $Distro, '-u', 'root', '--', 'sh', '-c', 'DEBIAN_FRONTEND=noninteractive apt-get install -y passt gh wslu git curl ca-certificates') | Out-Null
+Invoke-Program -FilePath 'wsl.exe' -ArgumentList @('-d', $Distro, '-u', 'root', '--', 'sh', '-c', 'DEBIAN_FRONTEND=noninteractive apt-get install -y passt gh wslu git curl ca-certificates libatomic1') | Out-Null
 
 Write-Step 'Restarting the distro so the group and wsl.conf take effect'
 Invoke-Program -FilePath 'wsl.exe' -ArgumentList @('--terminate', $Distro) | Out-Null

@@ -498,3 +498,40 @@ test("fetchRelease with a tag asks for that tag", async () => {
   assert.equal(rel.version, current.version);
   await assert.rejects(release.fetchRelease("v9.9.9"), /404/);
 });
+
+test("checkStarts accepts a new version that starts", () => {
+  const dir = mkdtempSync(join(root, "starts-ok-"));
+  mkdirSync(join(dir, "bin"), { recursive: true });
+  const calls = [];
+  release.checkStarts(dir, (file, args) => {
+    calls.push({ file, args });
+    return { status: 0, output: "hive 1.4.0\n" };
+  });
+  assert.deepEqual(calls, [{ file: join(dir, "bin", "hive"), args: ["--version"] }]);
+});
+
+test("checkStarts refuses a new version whose library is missing", () => {
+  const dir = mkdtempSync(join(root, "starts-missing-"));
+  const output =
+    "hive: libexec/node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory\n";
+  assert.throws(
+    () => release.checkStarts(dir, () => ({ status: 127, output })),
+    (err) => {
+      assert.match(err.message, /stayed on the current one/);
+      assert.match(err.message, /libatomic\.so\.1/);
+      assert.match(err.message, /install the missing library \(libatomic\.so\.1\) with: /);
+      return true;
+    },
+  );
+});
+
+test("missingLibraryHint names the package manager's install command", () => {
+  assert.equal(
+    release.missingLibraryHint("libatomic.so.1", "ID=ubuntu\nID_LIKE=debian\n"),
+    "sudo apt install libatomic1",
+  );
+  assert.equal(release.missingLibraryHint("libatomic.so.1", "ID=fedora\n"), "sudo dnf install libatomic");
+  assert.equal(release.missingLibraryHint("libatomic.so.1", "ID=arch\n"), "sudo pacman -S gcc-libs");
+  assert.match(release.missingLibraryHint("libatomic.so.1", ""), /libatomic\.so\.1/);
+  assert.equal(release.missingLibraryHint("libz.so.1", "ID=ubuntu\n"), "your distro's package for libz.so.1");
+});

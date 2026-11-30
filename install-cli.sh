@@ -2,8 +2,8 @@
 # install-cli.sh - install the latest Agent Hive CLI release.
 #
 # Downloads over HTTPS and checks the download against the release's SHA256SUMS, so a corrupted
-# or truncated download is rejected. `hive update` additionally verifies the release's ed25519
-# signature before switching versions.
+# or truncated download is rejected. `hive update` additionally verifies the release's keyless
+# sigstore signature and checks the new version starts before switching versions.
 set -eu
 
 REPO=${HIVE_RELEASE_REPO:-Old-GenS/agent-hive}
@@ -35,6 +35,14 @@ if [ -n "$missing" ]; then
   echo "hive: missing required command(s):$missing" >&2
   exit 1
 fi
+
+# The ID and ID_LIKE fields of /etc/os-release, lowercased, for package-manager hints. One
+# function for both the pasta hint and the start check so the two never disagree.
+os_release_ids() {
+  osid=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"' | tr '[:upper:]' '[:lower:]' | head -n 1 || true)
+  oslike=$(sed -n 's/^ID_LIKE=//p' /etc/os-release 2>/dev/null | tr -d '"' | tr '[:upper:]' '[:lower:]' | head -n 1 || true)
+  printf '%s %s' "$osid" "$oslike"
+}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -68,8 +76,32 @@ curl -fsSL "$app_url" -o "$tmp/$app"
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-hive
 tar -xzf "$tmp/$app" -C "$tmp"
 mkdir -p "$data/versions"
+created=
 if [ ! -d "$data/versions/$ver" ]; then
   mv "$tmp/hive-$ver" "$data/versions/$ver"
+  created=1
+fi
+
+# Start the new version once before linking it: a bundle whose Node.js needs a system library
+# this computer lacks must not become current. The check never runs sudo itself.
+if ! "$data/versions/$ver/bin/hive" --version >"$tmp/start.txt" 2>&1; then
+  echo "hive: hive $ver can't start on this system:" >&2
+  sed -n '1,5p' "$tmp/start.txt" >&2
+  if grep -q 'libatomic\.so\.1' "$tmp/start.txt"; then
+    ids=$(os_release_ids)
+    case " $ids " in
+      *debian*|*ubuntu*) lib_cmd="sudo apt install -y libatomic1" ;;
+      *fedora*|*rhel*|*centos*) lib_cmd="sudo dnf install -y libatomic" ;;
+      *arch*) lib_cmd="sudo pacman -S gcc-libs" ;;
+      *) lib_cmd="install your distro's libatomic package" ;;
+    esac
+    echo "hive: install it with: $lib_cmd" >&2
+    echo "hive: then run this installer again" >&2
+  fi
+  if [ -n "$created" ]; then
+    rm -rf "$data/versions/$ver"
+  fi
+  exit 1
 fi
 
 ln -sfn "$data/versions/$ver" "$data/current"
@@ -138,9 +170,8 @@ else
   fi
 
   if ! command -v pasta >/dev/null 2>&1; then
-    osid=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -n 1 || true)
-    oslike=$(sed -n 's/^ID_LIKE=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -n 1 || true)
-    case " $osid $oslike " in
+    ids=$(os_release_ids)
+    case " $ids " in
       *debian*|*ubuntu*) pasta_cmd="sudo apt install -y passt" ;;
       *fedora*|*rhel*|*centos*) pasta_cmd="sudo dnf install -y passt" ;;
       *arch*) pasta_cmd="sudo pacman -S passt" ;;
