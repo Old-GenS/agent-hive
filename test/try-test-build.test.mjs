@@ -6,6 +6,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { createServer } from "node:http";
 import {
   existsSync,
@@ -27,8 +28,13 @@ const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const script = join(repoRoot, "scripts", "try-test-build.sh");
 const root = mkdtempSync(join(tmpdir(), "hive-try-test-build-"));
 
-const SUPPORTED = process.platform === "linux" && process.arch === "x64";
-const SKIP = !SUPPORTED && "scripts/try-test-build.sh only runs on Linux x86_64";
+// The script serves Linux x86_64 and macOS arm64 builds. The fake releases below are Linux ones,
+// so scriptEnv pins the platform: the tests then read the same on either host, and the macOS cases
+// opt into darwin-arm64 themselves.
+const SUPPORTED =
+  (process.platform === "linux" && process.arch === "x64") ||
+  (process.platform === "darwin" && process.arch === "arm64");
+const SKIP = !SUPPORTED && "scripts/try-test-build.sh runs on Linux x86_64 and macOS arm64";
 
 const REPO = "o/r";
 const ROOTFS_ID = "aaaaaaaaaaaa";
@@ -68,14 +74,14 @@ const rootfsFile = join(root, ROOTFS_NAME);
 execFileSync("tar", ["-czf", rootfsFile, "-C", rootfsSource, "."]);
 const rootfsBytes = readFileSync(rootfsFile);
 
-function makeApp(version, hiveScript = defaultHiveScript()) {
+function makeApp(version, hiveScript = defaultHiveScript(), { platform = "linux-x86_64", rootfsId = ROOTFS_ID } = {}) {
   const dir = mkdtempSync(join(root, "app-"));
   const appDir = join(dir, `hive-${version}`);
   mkdirSync(join(appDir, "bin"), { recursive: true });
   writeFileSync(join(appDir, "bin", "hive"), hiveScript, { mode: 0o755 });
   writeFileSync(join(appDir, "VERSION"), `${version}\n`);
-  writeFileSync(join(appDir, "ROOTFS_VERSION"), `${ROOTFS_ID}\n`);
-  const name = `hive-${version}-linux-x86_64.tar.gz`;
+  writeFileSync(join(appDir, "ROOTFS_VERSION"), `${rootfsId}\n`);
+  const name = `hive-${version}-${platform}.tar.gz`;
   execFileSync("tar", ["-czf", join(dir, name), "-C", dir, `hive-${version}`]);
   return { name, bytes: readFileSync(join(dir, name)) };
 }
@@ -97,6 +103,44 @@ function addBuild(tag, version, createdAt, { wrongAppHash = false, hiveScript } 
     assets: [
       { name: app.name, browser_download_url: `${baseUrl}${appPath}`, size: app.bytes.length },
       { name: ROOTFS_NAME, browser_download_url: `${baseUrl}${rootfsPath}`, size: rootfsBytes.length },
+      { name: "SHA256SUMS", browser_download_url: `${baseUrl}${sumsPath}`, size: sums.length },
+    ],
+  });
+}
+
+// The macOS build: the same shape except the app is darwin-arm64 and the VM filesystem is one
+// gzipped raw image instead of a directory. The image is a stand-in with the ext4 superblock magic
+// where a real one has it (the script checks that magic), which keeps the test to a few hundred
+// bytes rather than the real 2.5 GB.
+const DARWIN_ID = "bbbbbbbbbbbb";
+const DARWIN_ROOTFS_NAME = `hive-rootfs-${DARWIN_ID}-linux-arm64.img.gz`;
+
+function darwinImage({ ext4 = true } = {}) {
+  const img = Buffer.alloc(2048);
+  if (ext4) {
+    img[1080] = 0x53;
+    img[1081] = 0xef;
+  }
+  return gzipSync(img);
+}
+
+function addDarwinBuild(tag, version, createdAt, { ext4 = true } = {}) {
+  const app = makeApp(version, defaultHiveScript(), { platform: "darwin-arm64", rootfsId: DARWIN_ID });
+  const image = darwinImage({ ext4 });
+  const appPath = `/assets/${tag}/${app.name}`;
+  const rootfsPath = `/assets/${tag}/${DARWIN_ROOTFS_NAME}`;
+  const sumsPath = `/assets/${tag}/SHA256SUMS`;
+  const sums = `${sha256(app.bytes)}  ${app.name}\n${sha256(image)}  ${DARWIN_ROOTFS_NAME}\n`;
+  assets.set(appPath, app.bytes);
+  assets.set(rootfsPath, image);
+  assets.set(sumsPath, Buffer.from(sums));
+  releases.push({
+    tag_name: tag,
+    created_at: createdAt,
+    target_commitish: `commit-${version}`,
+    assets: [
+      { name: app.name, browser_download_url: `${baseUrl}${appPath}`, size: app.bytes.length },
+      { name: DARWIN_ROOTFS_NAME, browser_download_url: `${baseUrl}${rootfsPath}`, size: image.length },
       { name: "SHA256SUMS", browser_download_url: `${baseUrl}${sumsPath}`, size: sums.length },
     ],
   });
@@ -164,6 +208,10 @@ addBuild("test-4-1.2.4", "1.2.4", "2026-01-02T00:00:00Z");
 // A build whose hive just prints its environment: the --serve test uses it to prove no key from
 // the calling shell reaches the server. An old created_at keeps it out of the newest-build tests.
 addBuild("test-6-1.2.6", "1.2.6", "2025-11-01T00:00:00Z", { hiveScript: "#!/bin/sh\nenv\n" });
+// The macOS pair: one build the darwin path can unpack, one whose image is not ext4. Old
+// created_at values keep both out of the newest-build tests.
+addDarwinBuild("test-7-1.2.7", "1.2.7", "2025-09-01T00:00:00Z");
+addDarwinBuild("test-8-1.2.8", "1.2.8", "2025-08-01T00:00:00Z", { ext4: false });
 
 after(() => {
   server.close();
@@ -180,6 +228,8 @@ function scriptEnv({ cache, data = join(root, "data"), extra = {} }) {
     HIVE_RELEASE_REPO: REPO,
     HIVE_TEST_BUILDS: cache,
     HIVE_TEST_BUILDS_MIN_FREE_MB: "1",
+    // These fake releases are Linux builds; the macOS cases set this to darwin-arm64 themselves.
+    HIVE_TEST_BUILDS_PLATFORM: "linux-x86_64",
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     ...extra,
   };
@@ -276,6 +326,37 @@ test("try-test-build.sh downloads the newest test build and its VM filesystem", 
   assert.deepEqual(leftovers(cache), []);
   assert.equal(requestCount(`/assets/test-4-1.2.4/hive-1.2.4-linux-x86_64.tar.gz`), 1);
   assert.equal(requestCount(`/assets/test-4-1.2.4/${ROOTFS_NAME}`), 1);
+});
+
+test("try-test-build.sh unpacks a macOS test build into a bootable image", { skip: SKIP }, async () => {
+  const cache = join(root, "cache-darwin");
+  resetRequests();
+  // The macOS path is reachable on a Linux runner for exactly this kind of check: the download and
+  // the gunzip are the same work, only the platform name and asset names change.
+  const result = await runScript(
+    ["test-7-1.2.7"],
+    scriptEnv({ cache, extra: { HIVE_TEST_BUILDS_PLATFORM: "darwin-arm64" } }),
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const dir = join(cache, "rootfs", DARWIN_ID);
+  assert.ok(existsSync(join(dir, "rootfs.img")), "the image is unpacked as rootfs.img");
+  assert.ok(existsSync(join(dir, ".complete")));
+  assert.match(result.stdout, /\(downloaded\)/);
+  assert.ok(result.stdout.includes(`HIVE_ROOTFS=${join(dir, "rootfs.img")}`), result.stdout);
+  assert.deepEqual(leftovers(cache), []);
+  assert.equal(requestCount(`/assets/test-7-1.2.7/${DARWIN_ROOTFS_NAME}`), 1);
+});
+
+test("try-test-build.sh refuses a macOS image that is not ext4, and keeps nothing", { skip: SKIP }, async () => {
+  const cache = join(root, "cache-darwin-bad");
+  const result = await runScript(
+    ["test-8-1.2.8"],
+    scriptEnv({ cache, extra: { HIVE_TEST_BUILDS_PLATFORM: "darwin-arm64" } }),
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /is not an ext4 image/);
+  assert.ok(!existsSync(join(cache, "rootfs", DARWIN_ID, "rootfs.img")));
+  assert.deepEqual(leftovers(cache), []);
 });
 
 test("try-test-build.sh reuses the cached bundle and VM filesystem", { skip: SKIP }, async () => {

@@ -4,6 +4,11 @@ name: Test build
 # booted in a real VM. Each run publishes a prerelease tagged `test-<run>-<version>`; the newest
 # five are kept, so nothing accumulates but a build you tested days ago can still be promoted.
 #
+# A test build carries both platforms: the Linux bundle and, unless the run says otherwise, the
+# macOS arm64 bundle with its VM image (macos-bundle.yml). They are built from the same commit,
+# named for the same version, and merged into one directory with one SHA256SUMS, so promoting it
+# publishes them together.
+#
 # Promotion is the only thing that reaches users: `.github/workflows/promote.yml` copies these exact
 # files into a stable release without rebuilding anything, so what was tested here is what ships,
 # the microVM included.
@@ -11,6 +16,10 @@ name: Test build
 # The version is the patch this build would be released as (0.5.9 -> 0.5.10). It is worked out at
 # build time and baked into the bundle, because a build that gets promoted must not be rebuilt to
 # change its version.
+#
+# The macOS bundle is skipped when the merge touched nothing a macOS build could change (docs, the
+# Windows installer, ...) and can be forced either way from the manual dispatch form, so a
+# macOS-shaped problem never costs a full test build.
 
 on:
   push:
@@ -38,6 +47,12 @@ on:
     # fast-moving package; run this by hand when a Chromium security fix matters.
     - cron: "0 6 * * 1"
   workflow_dispatch:
+    inputs:
+      macos:
+        description: "Build the macOS bundle with this test build"
+        type: choice
+        options: [auto, always, never]
+        default: auto
 
 permissions:
   contents: write
@@ -47,7 +62,86 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: release
+        name: Work out the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release list --repo "${{ github.repository }}" --limit 200 --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags.txt"
+          version=$(
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { nextStableVersion } from "./scripts/release-rootfs.mjs";
+              const tags = readFileSync(process.env.RUNNER_TEMP + "/tags.txt", "utf8").split("\n").filter(Boolean);
+              const fallback = JSON.parse(readFileSync("./package.json", "utf8")).version;
+              console.log(nextStableVersion(tags, fallback));
+            '
+          )
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Test build of v$version from $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+  # The escape hatch: a merge that cannot change a macOS build does not pay for one. The same
+  # answer can be forced from the dispatch form (macos: always / never), and every scheduled or
+  # manual run builds the bundle.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      macos: ${{ steps.decide.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: decide
+        name: Decide whether to build the macOS bundle
+        env:
+          EVENT: ${{ github.event_name }}
+          MODE: ${{ inputs.macos || 'auto' }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            always) echo "macos=true" >> "$GITHUB_OUTPUT"; echo "macOS bundle: yes (asked for)" >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+            never) echo "macos=false" >> "$GITHUB_OUTPUT"; echo "macOS bundle: no (asked not to)" >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+          esac
+          # A schedule or a manual run exists to produce a build worth promoting: both platforms.
+          if [ "$EVENT" != "push" ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            echo "macOS bundle: yes ($EVENT)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A force-push or a first push has no usable previous commit: build it rather than guess.
+          if [ -z "$BEFORE" ] || ! git rev-parse --verify -q "$BEFORE^{commit}" >/dev/null; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            echo "macOS bundle: yes (no previous commit to compare)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Everything the macOS bundle is made of: the guest tools in image/, the CLI in src/, the
+          # web UI in ui/, the launcher in vm/, and the pins in versions.json/package.json. A merge
+          # that touches none of those (docs, the Windows installer, Linux-only scripts) skips it.
+          if git diff --name-only "$BEFORE" "$SHA" | grep -qE '^(src/.+|ui/.+|vm/.+|image/.+|package\.json|package-lock\.json|versions\.json|tsconfig\.json|scripts/(build-native-macos|build-release-macos|build-rootfs-image|rootfs-image|release-rootfs|macos-smoke|kernel-remote)\.(sh|mjs)|\.github/workflows/(macos-image|macos-bundle|test)\.yml)$'; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            echo "macOS bundle: yes (a file it is made of changed)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+            echo "macOS bundle: no (nothing it is made of changed)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   test-build:
+    needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -70,29 +164,11 @@ jobs:
           path: build/native
           key: native-${{ hashFiles('versions.json', 'vm/hive-vm.c', 'scripts/build-native.sh', 'scripts/native-in-container.sh') }}
 
-      - id: release
-        name: Work out the version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh release list --repo "${{ github.repository }}" --limit 200 --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags.txt"
-          version=$(node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            import { nextStableVersion } from "./scripts/release-rootfs.mjs";
-            const tags = readFileSync(process.env.RUNNER_TEMP + "/tags.txt", "utf8").split("\n").filter(Boolean);
-            const fallback = JSON.parse(readFileSync("./package.json", "utf8")).version;
-            console.log(nextStableVersion(tags, fallback));
-          ')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "Test build of v$version from $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
-
       # --skip-sign: the test channel is not signed. A promoted build is signed by promote.yml, with
       # that workflow's identity, so signing is the promotion's act, not the build's.
-      - name: Build ${{ steps.release.outputs.version }}
+      - name: Build ${{ needs.version.outputs.version }}
         env:
-          HIVE_RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          HIVE_RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: npm run release -- --skip-sign
 
       - name: Read what the image contains
@@ -112,7 +188,7 @@ jobs:
       # never started in a VM.
       - name: Boot the build in a real VM
         env:
-          VERSION: ${{ steps.release.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bundle"
@@ -128,25 +204,110 @@ jobs:
 
       - name: Start the bundle on bare distros
         env:
-          VERSION: ${{ steps.release.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: bash scripts/bundle-start-check.sh "$RUNNER_TEMP/bundle/hive-$VERSION"
+
+      # The macOS job adds its assets to this directory and writes the one SHA256SUMS that covers
+      # both platforms; publishing happens once, after it.
+      - name: Upload the Linux release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-release-${{ github.sha }}
+          # package.json is here to pin the artifact's root to the workspace: with it the archive
+          # holds release/<version>/... exactly as it stood, whichever way upload-artifact would
+          # otherwise treat a lone directory.
+          path: |
+            release/
+            package.json
+          retention-days: 7
+      - name: Upload what the image contains
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-info-${{ github.sha }}
+          path: ${{ runner.temp }}/image-info.txt
+          retention-days: 7
+
+  macos:
+    needs: [version, changes, test-build]
+    if: needs.changes.outputs.macos == 'true'
+    uses: ./.github/workflows/macos-bundle.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      linux_assets: linux-release-${{ github.sha }}
+    permissions:
+      contents: read
+
+  # One release, both platforms, one SHA256SUMS. It runs even when the macOS bundle was skipped
+  # (publishing the Linux half on its own), but never when the macOS build failed: a build that
+  # would silently lose a platform is not a build to promote.
+  publish:
+    needs: [version, test-build, macos]
+    if: ${{ always() && !cancelled() && needs.test-build.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: node
+        run: echo "version=$(node -p "require('./versions.json').node")" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+      - name: Fetch what the image contains
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-info-${{ github.sha }}
+          path: ${{ runner.temp }}
+
+      # The macOS job's artifact is the complete build (it unpacked the Linux one and merged the
+      # sums); without it, the Linux release on its own.
+      - name: Fetch the complete build
+        if: needs.macos.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hive-macos-bundle-${{ github.sha }}
+          path: .
+      - name: Fetch the Linux build
+        if: needs.macos.result != 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-release-${{ github.sha }}
+          path: .
+
+      - name: Check the files against their SHA256SUMS
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: ( cd "release/$VERSION" && sha256sum -c SHA256SUMS )
 
       # Each build keeps its own tag, and only the newest five survive: enough to promote a build
       # you tested a few days ago, without the pile-up the old nightlies caused.
       - name: Publish the test build
         env:
-          VERSION: ${{ steps.release.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
+          SHA: ${{ needs.version.outputs.sha }}
           # Run number first: version-first tags sort `test-0.5.10-9` under `test-0.5.9-*`,
           # which put the newest build at the bottom of the pre-release list.
-          TAG: test-${{ github.run_number }}-${{ steps.release.outputs.version }}
+          TAG: test-${{ github.run_number }}-${{ needs.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha="${{ steps.release.outputs.sha }}"
-          rootfs_archive=$(ls "release/$VERSION"/hive-rootfs-*-linux-x86_64.tar.gz)
+          dir="release/$VERSION"
+          rootfs_archive=$(ls "$dir"/hive-rootfs-*-linux-x86_64.tar.gz)
           fs_id=$(basename "$rootfs_archive" | sed -E 's/^hive-rootfs-([0-9a-f]{12})-linux-x86_64\.tar\.gz$/\1/')
-          app_mb=$(du -m "release/$VERSION/hive-$VERSION-linux-x86_64.tar.gz" | cut -f1)
+          app_mb=$(du -m "$dir/hive-$VERSION-linux-x86_64.tar.gz" | cut -f1)
           fs_mb=$(du -m "$rootfs_archive" | cut -f1)
+          mac_app=$(ls "$dir"/hive-[0-9]*-darwin-arm64.tar.gz 2>/dev/null | head -n 1 || true)
+          mac_note="not in this build."
+          mac_hint=""
+          if [ -n "$mac_app" ]; then
+            mac_mb=$(du -m "$mac_app" | cut -f1)
+            mac_note="$(basename "$mac_app") ($mac_mb MB), with the arm64 image, ad-hoc signed."
+            mac_hint="Boot it on a Mac before promoting (`npm run smoke:macos`): GitHub's runners cannot nest Hypervisor.framework, so the macOS VM is never started here."
+          fi
 
           # The previous test build, so the notes can say whether this one changed the filesystem:
           # the id is what decides whether an installed hive downloads again.
@@ -177,14 +338,16 @@ jobs:
             gh release view "$stable" --repo "${{ github.repository }}" --json body --jq .body > "$RUNNER_TEMP/stable-notes.md"
             since=(--since-tag "$stable" --since-notes "$RUNNER_TEMP/stable-notes.md")
           fi
-          changes=$(node scripts/release-changes.mjs --head "$sha" "${since[@]}")
+          changes=$(node scripts/release-changes.mjs --head "$SHA" "${since[@]}")
           bundled_node=$(node -p "require('./versions.json').node")
 
           {
-            printf 'Test build of v%s, from %s.\n\n' "$VERSION" "$sha"
+            printf 'Test build of v%s, from %s.\n\n' "$VERSION" "$SHA"
             printf 'Not signed. Promote it to publish it as v%s; promotion copies these files and\n' "$VERSION"
             printf 'builds nothing.\n\n'
             printf '%s\n\n' "$changes"
+            printf 'macOS: %s\n\n' "$mac_note"
+            if [ -n "$mac_hint" ]; then printf '%s\n\n' "$mac_hint"; fi
             printf '%s\n\n' "$fs_line"
             printf 'Bundled Node (runs hive): %s\n\n' "$bundled_node"
             printf 'Inside the image:\n'
@@ -196,11 +359,11 @@ jobs:
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
-            --target "$sha" \
+            --target "$SHA" \
             --prerelease \
             --title "Test build of v$VERSION (#${{ github.run_number }})" \
             --notes-file "$RUNNER_TEMP/notes.md" \
-            release/"$VERSION"/*
+            "$dir"/*
 
           # Newest first, then drop everything past the fifth: the pruning the nightly had, kept
           # here so the test channel cannot grow without bound.

@@ -199,15 +199,12 @@ fi
   assets=(hive-*.tar.gz "$name")
   shasum -a 256 "${assets[@]}" > SHA256SUMS
   shopt -u nullglob
-  if [[ "${HIVE_RELEASE_SKIP_SOURCES:-}" != "1" ]]; then
-    for file in libkrunfw-*-source.tar.gz kernel-source-*; do
-      if [[ -f "$file" ]]; then shasum -a 256 "$file" >> SHA256SUMS; fi
-    done
-    # A Linux build in the same directory has this asset too.
-    for file in passt-*-source.tar.xz; do
-      if [[ -f "$file" ]]; then shasum -a 256 "$file" >> SHA256SUMS; fi
-    done
-  fi
+  # List whatever source assets are in the directory, whether this build fetched them or a Linux
+  # build that ran before it did. A macOS build that skipped the downloads (HIVE_RELEASE_SKIP_SOURCES)
+  # still has to put the files the Linux build left in the one SHA256SUMS it writes.
+  for file in libkrunfw-*-source.tar.gz kernel-source-* passt-*-source.tar.xz; do
+    if [[ -f "$file" ]]; then shasum -a 256 "$file" >> SHA256SUMS; fi
+  done
 )
 
 # The output is unsigned; promote.yml signs it with a keyless sigstore bundle.

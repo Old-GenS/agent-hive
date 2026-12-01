@@ -121,10 +121,10 @@ jobs:
           done
 
   # There is no macOS job. GitHub's macOS runners have no usable Hypervisor.framework, so all it
-  # could do was re-run `npm test` on a platform nobody can install yet — while queuing for a
-  # quarter of an hour. The real macOS path is built and checked by macos-release.yml and
-  # scripts/macos-smoke.mjs on a Mac (docs/MACOS.md); put a job back here when there is a macOS
-  # release to install.
+  # could do was re-run `npm test` on a platform whose test suite still has one macOS-only failure
+  # (test/sandbox.test.mjs, which needs HIVE_NETWORK=direct) — while queuing for a quarter of an
+  # hour. The macOS build itself runs in test.yml and macos-release.yml (macos-bundle.yml), and its
+  # VM is booted on a Mac with scripts/macos-smoke.mjs (docs/MACOS.md).
 
   windows-installer:
     needs: changes

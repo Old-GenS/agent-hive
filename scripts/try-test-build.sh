@@ -4,7 +4,9 @@
 # A test build is the prerelease tagged `test-<run>-<version>` that test.yml publishes on every
 # push to main. This script downloads the newest one (or a tag you name) from GitHub, checks every
 # file against the release's SHA256SUMS, extracts it under the user's cache directory (a VM
-# filesystem is about 1.6 GB extracted, too big for a small tmpfs /tmp) and prints how to run it.
+# filesystem is about 1.6 GB extracted on Linux and a 2.5 GB image on macOS, too big for a small
+# tmpfs /tmp) and prints how to run it. It serves Linux x86_64 and macOS arm64 builds: a test build
+# carries both, and the Linux directory rootfs and the macOS `.img.gz` are handled separately.
 # Test builds are unsigned: the checksum fetched over HTTPS is the only integrity check, and
 # `hive update` deliberately never installs them.
 #
@@ -144,17 +146,65 @@ if [ -n "$tag" ] && ! [[ "$tag" =~ $TAG_RE ]]; then
   exit 2
 fi
 
-if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
-  echo "test builds are Linux x86_64 only" >&2
-  exit 1
-fi
+# The platform this machine can run. HIVE_TEST_BUILDS_PLATFORM exists for the tests, which
+# exercise the macOS path on a Linux runner; it is not a supported way to run another platform's
+# build, whose binaries would not start here.
+case "$(uname -s):$(uname -m)" in
+  Linux:x86_64) host_platform=linux-x86_64 ;;
+  Darwin:arm64) host_platform=darwin-arm64 ;;
+  *) host_platform= ;;
+esac
+PLATFORM=${HIVE_TEST_BUILDS_PLATFORM:-$host_platform}
+case "$PLATFORM" in
+  linux-x86_64|darwin-arm64) ;;
+  *)
+    echo "test builds are Linux x86_64 and macOS arm64 only" >&2
+    exit 1
+    ;;
+esac
 
-for bin in curl tar sha256sum node; do
+if [ "$PLATFORM" = darwin-arm64 ]; then
+  bins="curl tar gzip node"
+  app_example="hive-<version>-darwin-arm64.tar.gz"
+  rootfs_example="hive-rootfs-<id>-linux-arm64.img.gz"
+else
+  bins="curl tar node"
+  app_example="hive-<version>-linux-x86_64.tar.gz"
+  rootfs_example="hive-rootfs-<id>-linux-x86_64.tar.gz"
+fi
+for bin in $bins; do
   if ! command -v "$bin" >/dev/null 2>&1; then
     echo "missing required command: $bin" >&2
     exit 1
   fi
 done
+
+# macOS has no sha256sum, Linux usually has both; take whichever is there.
+if command -v sha256sum >/dev/null 2>&1; then
+  sum_cmd=(sha256sum)
+elif command -v shasum >/dev/null 2>&1; then
+  sum_cmd=(shasum -a 256)
+else
+  echo "missing required command: sha256sum (or shasum)" >&2
+  exit 1
+fi
+
+# Where a cached VM filesystem's directory lives, and the path hive has to be pointed at: the
+# directory on Linux, the image inside it on macOS.
+rootfs_path() {
+  if [ "$PLATFORM" = darwin-arm64 ]; then
+    printf '%s/rootfs.img\n' "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+rootfs_complete() {
+  if [ "$PLATFORM" = darwin-arm64 ]; then
+    [ -f "$1/.complete" ] && [ -f "$1/rootfs.img" ]
+  else
+    [ -f "$1/.complete" ]
+  fi
+}
 
 if [ "$mode" = clean ]; then
   rm -rf -- "$C"
@@ -320,12 +370,12 @@ if [ "$offline" = 1 ]; then
     echo "cannot serve cached $tag: its bundle has no ROOTFS_VERSION" >&2
     exit 1
   fi
-  if [ -f "$DATA/rootfs/$rootfs_id/.complete" ]; then
+  if rootfs_complete "$DATA/rootfs/$rootfs_id"; then
     rootfs_source="from your hive install"
-    rootfs="$DATA/rootfs/$rootfs_id"
-  elif [ -f "$C/rootfs/$rootfs_id/.complete" ]; then
+    rootfs=$(rootfs_path "$DATA/rootfs/$rootfs_id")
+  elif rootfs_complete "$C/rootfs/$rootfs_id"; then
     rootfs_source="cached"
-    rootfs="$C/rootfs/$rootfs_id"
+    rootfs=$(rootfs_path "$C/rootfs/$rootfs_id")
   else
     echo "cannot serve cached $tag: VM filesystem $rootfs_id is not cached" >&2
     exit 1
@@ -365,8 +415,15 @@ else
   done < <(node -e '
   const fs = require("fs");
   const rel = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  const appRe = /^hive-([0-9][^-]*)-linux-x86_64\.tar\.gz$/;
-  const rootfsRe = /^hive-rootfs-([0-9a-f]{12})-linux-x86_64\.tar\.gz$/;
+  const platform = process.argv[2];
+  const appRe =
+    platform === "darwin-arm64"
+      ? /^hive-([0-9][^-]*)-darwin-arm64\.tar\.gz$/
+      : /^hive-([0-9][^-]*)-linux-x86_64\.tar\.gz$/;
+  const rootfsRe =
+    platform === "darwin-arm64"
+      ? /^hive-rootfs-([0-9a-f]{12})-linux-arm64\.img\.gz$/
+      : /^hive-rootfs-([0-9a-f]{12})-linux-x86_64\.tar\.gz$/;
   const assets = Array.isArray(rel.assets) ? rel.assets : [];
   let app = "";
   let rootfs = "";
@@ -388,14 +445,14 @@ else
   }
   process.stdout.write(app + rootfs + sums);
   process.stdout.write("meta\t" + version + "\t" + rootfsId + "\t" + (rel.target_commitish || "") + "\n");
-  ' "$TMP/release.json")
+  ' "$TMP/release.json" "$PLATFORM")
 
   if [ -z "$app_name" ]; then
-    echo "release $tag has no app build (hive-<version>-linux-x86_64.tar.gz)" >&2
+    echo "release $tag has no app build ($app_example)" >&2
     exit 1
   fi
   if [ -z "$rootfs_name" ]; then
-    echo "release $tag has no VM filesystem (hive-rootfs-<id>-linux-x86_64.tar.gz)" >&2
+    echo "release $tag has no VM filesystem ($rootfs_example)" >&2
     exit 1
   fi
   if [ -z "$sums_url" ]; then
@@ -409,17 +466,17 @@ else
     need_app=0
   fi
 
-  if [ -f "$DATA/rootfs/$rootfs_id/.complete" ]; then
+  if rootfs_complete "$DATA/rootfs/$rootfs_id"; then
     rootfs_source="from your hive install"
-    rootfs="$DATA/rootfs/$rootfs_id"
+    rootfs=$(rootfs_path "$DATA/rootfs/$rootfs_id")
     need_rootfs=0
-  elif [ -f "$C/rootfs/$rootfs_id/.complete" ]; then
+  elif rootfs_complete "$C/rootfs/$rootfs_id"; then
     rootfs_source="cached"
-    rootfs="$C/rootfs/$rootfs_id"
+    rootfs=$(rootfs_path "$C/rootfs/$rootfs_id")
     need_rootfs=0
   else
     rootfs_source="downloaded"
-    rootfs="$C/rootfs/$rootfs_id"
+    rootfs=$(rootfs_path "$C/rootfs/$rootfs_id")
     need_rootfs=1
   fi
 
@@ -456,7 +513,7 @@ else
       echo "$name is not in SHA256SUMS" >&2
       exit 1
     fi
-    actual=$(sha256sum "$TMP/$name" | awk '{ print $1 }')
+    actual=$("${sum_cmd[@]}" "$TMP/$name" | awk '{ print $1 }')
     if [ "$actual" != "$expected" ]; then
       echo "checksum mismatch: $name" >&2
       exit 1
@@ -481,7 +538,20 @@ else
     mkdir -p "$C/rootfs"
     rm -rf -- "$C/rootfs/$rootfs_id.partial"
     mkdir -p "$C/rootfs/$rootfs_id.partial"
-    tar -xzf "$TMP/$rootfs_name" --no-same-owner -C "$C/rootfs/$rootfs_id.partial"
+    if [ "$PLATFORM" = darwin-arm64 ]; then
+      # One gzipped raw image, not a directory: gunzip it and check the ext4 superblock the same
+      # way release.ts does, so a truncated download cannot become a cached VM filesystem.
+      gzip -dc "$TMP/$rootfs_name" > "$C/rootfs/$rootfs_id.partial/rootfs.img"
+      magic=$(dd if="$C/rootfs/$rootfs_id.partial/rootfs.img" bs=1 skip=1080 count=2 2>/dev/null \
+        | od -An -tx1 | tr -d ' \n')
+      if [ "$magic" != "53ef" ]; then
+        rm -rf -- "$C/rootfs/$rootfs_id.partial"
+        echo "the VM filesystem is not an ext4 image (superblock magic $magic, expected 53ef)" >&2
+        exit 1
+      fi
+    else
+      tar -xzf "$TMP/$rootfs_name" --no-same-owner -C "$C/rootfs/$rootfs_id.partial"
+    fi
     touch "$C/rootfs/$rootfs_id.partial/.complete"
     rm -rf -- "$C/rootfs/$rootfs_id"
     mv "$C/rootfs/$rootfs_id.partial" "$C/rootfs/$rootfs_id"

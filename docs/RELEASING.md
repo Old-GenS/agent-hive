@@ -13,7 +13,9 @@ names that workflow, in this repository, at `main`. There is no signing key on t
 
 `test.yml` runs on **every push to `main`** and **weekly**. It builds the VM image from freshly
 pulled distro packages, builds the bundle, boots both in a real VM (`scripts/vm-smoke.mjs`), and publishes a prerelease
-tagged `test-<run number>-<version>`. That is the test channel: always the newest packages, always
+tagged `test-<run number>-<version>`. A test build normally carries the macOS arm64 bundle and
+its image too, built from the same commit and named for the same version (see
+[macOS builds](#macos-builds)). That is the test channel: always the newest packages, always
 booted before it is published, and never what users get. The newest **five** builds are kept and
 older ones are deleted, so a build you tested a few days ago can still be promoted, while the
 channel cannot grow without bound.
@@ -91,8 +93,10 @@ until a newer one passes that check.
 
 `bash scripts/try-test-build.sh [<tag>]` downloads the newest (or the named) test build, checks it
 against its `SHA256SUMS`, extracts it under `~/.cache/agent-hive/test-builds` (a VM filesystem is
-about 1.6 GB extracted, too big for a small tmpfs `/tmp`), reuses a filesystem already on disk, and
-prints the run commands. `-- <hive args>` runs it directly, and `--list` and `--clean` do what they
+about 1.6 GB extracted on Linux and a 2.5 GB image on macOS, too big for a small tmpfs `/tmp`),
+reuses a filesystem already on disk, and prints the run commands. It serves the Linux x86_64 and the
+macOS arm64 build from the same release — the macOS one is the arm64 image, which is what
+`HIVE_ROOTFS` points at on a Mac. `-- <hive args>` runs it directly, and `--list` and `--clean` do what they
 say. Test builds are unsigned and `hive update` never installs them, on purpose. A source build can
 use the printed `HIVE_ROOTFS` while the branch has not changed `image/`.
 
@@ -363,12 +367,25 @@ header: the script, `install-cli.sh`, `install.ps1` and `docs/INSTALL.md`.
 
 ### macOS builds
 
-`.github/workflows/macos-release.yml` (manual dispatch) reuses the `macos-image` workflow on
-`ubuntu-24.04-arm`, then builds the bundle on `macos-15` and uploads it as a workflow artifact.
-It writes an unsigned `SHA256SUMS` and does not publish: GitHub's macOS runners cannot nest
-Hypervisor.framework. Use it to check that the macOS build still works; a distributable release is
-built on a Mac and signed keyless by `promote.yml`. `test.yml` only builds Linux assets;
-a macOS release is a separate, manual build.
+A test build carries the macOS arm64 bundle too: `macos-bundle.yml` builds the arm64 image on
+`ubuntu-24.04-arm` (macOS has no `mkfs`) and the bundle on `macos-15`, then adds its files to the
+Linux release directory and writes one unsigned `SHA256SUMS` covering both platforms
+(`scripts/build-release-macos.sh`). Promotion copies them with everything else, so a `v<version>`
+release carries both platforms, and nothing reaches macOS users any other way.
+
+The macOS job is skipped when the merge cannot have changed a macOS build (docs, the Windows
+installer, …): `test.yml`'s `changes` job compares the committed paths, and a manual dispatch takes
+`macos: auto | always | never` as an override. Scheduled and manual runs always build it.
+
+GitHub's macOS runners cannot nest Hypervisor.framework, so the bundle is started
+(`bin/hive --version`) and its signatures verified, but its VM is never booted in CI. **Boot a test
+build that carries one on a Mac before promoting it**; the release notes repeat that. The same
+`scripts/try-test-build.sh <tag>` that runs a test build on Linux unpacks the macOS one too, so
+`HIVE_ROOTFS=<image> <bundle>/bin/hive doctor` and `npm run smoke:macos` work without installing
+anything. A macOS bundle that does not boot is worse than a release without one.
+
+`.github/workflows/macos-release.yml` (manual dispatch) builds the same bundle on its own, without
+waiting for a test build, for working on the macOS side. It publishes nothing.
 
 
 ## What each file is
