@@ -20,6 +20,11 @@ on:
         required: false
         type: string
         default: ""
+      ref:
+        description: Commit to build (empty is the commit that triggered the run)
+        required: false
+        type: string
+        default: ""
       linux_assets:
         description: Artifact holding the Linux release/<version>/ files to add the macOS assets to
         required: false
@@ -35,15 +40,15 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: macos-bundle-${{ github.ref }}
-  # A test build supersedes itself; a manual macOS check must not cancel a test build's run on the
-  # same ref, nor be cancelled by one.
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+# No concurrency group of its own: test.yml's group already lets a newer test build supersede an
+# older one, and a shared group here would let a test build cancel a manual macOS check (or a
+# pending manual check replace a pending test build's bundle) on the same ref.
 
 jobs:
   image:
     uses: ./.github/workflows/macos-image.yml
+    with:
+      ref: ${{ inputs.ref }}
 
   bundle:
     needs: image
@@ -51,6 +56,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Empty checks out the triggering commit, as before; test.yml passes the commit its Linux
+          # half was built from.
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"

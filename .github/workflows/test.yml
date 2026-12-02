@@ -132,7 +132,7 @@ jobs:
           # Everything the macOS bundle is made of: the guest tools in image/, the CLI in src/, the
           # web UI in ui/, the launcher in vm/, and the pins in versions.json/package.json. A merge
           # that touches none of those (docs, the Windows installer, Linux-only scripts) skips it.
-          if git diff --name-only "$BEFORE" "$SHA" | grep -qE '^(src/.+|ui/.+|vm/.+|image/.+|package\.json|package-lock\.json|versions\.json|tsconfig\.json|scripts/(build-native-macos|build-release-macos|build-rootfs-image|rootfs-image|release-rootfs|macos-smoke|kernel-remote)\.(sh|mjs)|\.github/workflows/(macos-image|macos-bundle|test)\.yml)$'; then
+          if git diff --name-only "$BEFORE" "$SHA" | grep -qE '^(src/.+|ui/.+|vm/.+|image/.+|LICENSE|package\.json|package-lock\.json|versions\.json|tsconfig\.json|scripts/(build-native-macos|build-release-macos|build-rootfs-image|rootfs-image|release-rootfs|macos-smoke|kernel-remote)\.(sh|mjs)|\.github/workflows/(macos-image|macos-bundle|test)\.yml)$'; then
             echo "macos=true" >> "$GITHUB_OUTPUT"
             echo "macOS bundle: yes (a file it is made of changed)" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -233,6 +233,9 @@ jobs:
     uses: ./.github/workflows/macos-bundle.yml
     with:
       version: ${{ needs.version.outputs.version }}
+      # The commit test-build built (main's head when the run started), not github.sha: the two
+      # platforms of one test build must come from the same commit.
+      ref: ${{ needs.version.outputs.sha }}
       linux_assets: linux-release-${{ github.sha }}
     permissions:
       contents: read
@@ -241,8 +244,10 @@ jobs:
   # (publishing the Linux half on its own), but never when the macOS build failed: a build that
   # would silently lose a platform is not a build to promote.
   publish:
-    needs: [version, test-build, macos]
-    if: ${{ always() && !cancelled() && needs.test-build.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
+    # `changes` is here too: if deciding failed, macos shows as skipped, and that must not pass for
+    # "nothing macOS changed" and publish the Linux half on its own.
+    needs: [version, changes, test-build, macos]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && needs.test-build.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -306,7 +311,9 @@ jobs:
           if [ -n "$mac_app" ]; then
             mac_mb=$(du -m "$mac_app" | cut -f1)
             mac_note="$(basename "$mac_app") ($mac_mb MB), with the arm64 image, ad-hoc signed."
-            mac_hint="Boot it on a Mac before promoting (`npm run smoke:macos`): GitHub's runners cannot nest Hypervisor.framework, so the macOS VM is never started here."
+            # The backticks are escaped: unescaped inside double quotes, the shell would run
+            # `npm run smoke:macos` here, which exits non-zero off a Mac and stops the publish.
+            mac_hint="Boot it on a Mac before promoting (\`npm run smoke:macos\`): GitHub's runners cannot nest Hypervisor.framework, so the macOS VM is never started here."
           fi
 
           # The previous test build, so the notes can say whether this one changed the filesystem:

@@ -42,7 +42,8 @@ file, named by its content.
 3. Approve the `stable-release` environment as the reviewer account — the one that never runs
    coding agents.
 4. It reads the version from the tested bundle, refuses if that version is already released,
-   verifies every file, signs `SHA256SUMS`, and publishes. The tag goes on `main`'s head, not on
+   verifies every file, refuses a build without the macOS bundle (see [macOS builds](#macos-builds)),
+   signs `SHA256SUMS`, and publishes. The tag goes on `main`'s head, not on
    the tested commit: a workflow's own token may not tag an older commit once `main` has changed
    `.github/workflows` since it (GitHub answers 403 "Resource not accessible by integration",
    because that would need the Workflows permission). The tested commit is named in the notes.
@@ -376,6 +377,13 @@ release carries both platforms, and nothing reaches macOS users any other way.
 The macOS job is skipped when the merge cannot have changed a macOS build (docs, the Windows
 installer, …): `test.yml`'s `changes` job compares the committed paths, and a manual dispatch takes
 `macos: auto | always | never` as an override. Scheduled and manual runs always build it.
+
+Promotion refuses a test build without the macOS bundle and arm64 image: the stable release becomes
+GitHub's "latest", and `install-cli.sh` and `hive update` on a Mac would find nothing to install.
+If the newest test build skipped macOS, run **Test build** with `macos: always` and promote that
+one, or promote an older test build that has it. To release Linux only on purpose, tick
+`allow_no_macos` on the promote form. The check is that the files are there and in `SHA256SUMS`;
+it does not need a Mac.
 
 GitHub's macOS runners cannot nest Hypervisor.framework, so the bundle is started
 (`bin/hive --version`) and its signatures verified, but its VM is never booted in CI. **Boot a test

@@ -17,6 +17,10 @@ on:
         description: "Test build tag to promote (empty: the newest)"
         required: false
         default: ""
+      allow_no_macos:
+        description: "Promote even if the build has no macOS bundle (Macs then can't install or update until a later release has one)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -110,6 +114,39 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/test"
           sha256sum -c SHA256SUMS
+
+      # The release becomes GitHub's "latest", which install-cli.sh and `hive update` read on every
+      # platform. A test build that skipped macOS (test.yml's changes job, or macos: never) would
+      # leave Macs with nothing to install, so it is refused unless the form says that is intended.
+      # This checks the files are there and covered by the sums, not that the VM was booted on a Mac.
+      - name: Check the build carries macOS
+        env:
+          ALLOW_NO_MACOS: ${{ inputs.allow_no_macos }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/test"
+          missing=()
+          app="hive-$VERSION-darwin-arm64.tar.gz"
+          if [ ! -f "$app" ] || ! grep -qE "^[0-9a-f]{64}  $app\$" SHA256SUMS; then
+            missing+=("$app")
+          fi
+          image=$(ls hive-rootfs-*-linux-arm64.img.gz 2>/dev/null | head -n 1 || true)
+          if [ -z "$image" ] || ! grep -qE "^[0-9a-f]{64}  $image\$" SHA256SUMS; then
+            missing+=("hive-rootfs-<id>-linux-arm64.img.gz")
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "macOS: $app and $image" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$ALLOW_NO_MACOS" = "true" ]; then
+            echo "::warning::promoting without macOS (allow_no_macos): missing ${missing[*]}"
+            echo "macOS: not in this release (allow_no_macos); missing ${missing[*]}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "the test build has no macOS bundle (missing ${missing[*]} in it or its SHA256SUMS)." >&2
+          echo "Run Test build with macos: always and promote that, or tick allow_no_macos to release Linux only." >&2
+          exit 1
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
