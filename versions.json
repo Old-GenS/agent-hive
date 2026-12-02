@@ -29,7 +29,7 @@
     "sha256": "aa75616cc43925f0bd6c05bcfbbaecd77397c03d7bd23591b34ef535be5dfcdc"
   },
   "rust": "1.100.1",
-  "buildImage": "quay.io/pypa/manylinux_2_28_x86_64@sha256:138aa47510791068def4919c447e639cbcf5b40ccd70950015782bfda3f0503f",
+  "buildImage": "quay.io/pypa/manylinux_2_28_x86_64@sha256:13fcfc34ebda190dc5781b8abef30bb4ebd41b947cc9e48af93a21ce73492fd4",
   "node": "26.13.1",
   "skip": {
     "libkrunfw": {
