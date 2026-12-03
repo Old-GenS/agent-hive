@@ -58,6 +58,10 @@ under `~/.local/share/agent-hive`, puts `hive` in `~/.local/bin` (adding that fo
 `~/.profile` if needed; set `HIVE_NO_MODIFY_PATH=1` to skip that) and downloads the VM filesystem
 (about 660 MB, once). At the end it tells you if the `kvm` group or `passt` is missing.
 
+A slow connection only makes that download take longer: it gives up after two minutes with no data
+at all, not after a fixed time. A dropped connection is picked up where it stopped, and so is a
+download you interrupt: run the installer (or `hive setup`) again and it fetches only the rest.
+
 ## macOS (Apple silicon)
 
 ### Build it from source

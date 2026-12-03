@@ -71,6 +71,11 @@ export function rootfsDir(): string {
   return join(dataDir(), "rootfs");
 }
 
+/** Partial VM filesystem downloads, kept between runs so an interrupted one can resume. */
+export function downloadsDir(): string {
+  return join(dataDir(), "downloads");
+}
+
 /**
  * The release asset that carries the VM rootfs: a folder tree on Linux, a gzipped raw ext4
  * image on macOS (docs/MACOS.md, Phase 2).
@@ -379,12 +384,68 @@ export interface DownloadProgress {
 
 export type OnProgress = (progress: DownloadProgress) => void;
 
-/** Download one release asset to `dest`, optionally reporting progress (from Content-Length). */
-export async function download(
+/**
+ * How long a download may go without receiving a byte before it counts as stalled. There is no
+ * limit on the whole download: a 500 MB VM image on a slow line takes as long as it takes, and a
+ * fixed total (it was 10 minutes) made it impossible to finish below ~7 Mbit/s.
+ */
+export const DOWNLOAD_IDLE_MS = 120_000;
+
+export interface DownloadOptions {
+  /** Give up on an attempt after this long with no data (default DOWNLOAD_IDLE_MS). */
+  idleMs?: number;
+  onProgress?: OnProgress;
+  /** Continue from the bytes already in `dest`, left by an earlier run that was interrupted. */
+  resume?: boolean;
+  /** Attempts in a row that may fail without receiving anything new (default 4). */
+  attempts?: number;
+  /** Pause between attempts (default 2 s). */
+  retryDelayMs?: number;
+}
+
+/** A refusal from the server that another attempt would not change (404, 403, ...). */
+class DownloadRefused extends Error {}
+
+function fileSize(path: string): number {
+  try {
+    const st = lstatSync(path);
+    return st.isFile() ? st.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Download one release asset to `dest`, optionally reporting progress. A dropped or stalled
+ * connection is retried from where it stopped (an HTTP Range request); the download fails only
+ * when several attempts in a row get nothing, or the server refuses it. The caller checks the
+ * result against SHA256SUMS, so a resumed file is never trusted on its own.
+ */
+export async function download(asset: ReleaseAsset, dest: string, o: DownloadOptions = {}): Promise<void> {
+  const attempts = o.attempts ?? 4;
+  const retryDelayMs = o.retryDelayMs ?? 2_000;
+  if (!o.resume) rmSync(dest, { force: true });
+  let fruitless = 0;
+  for (;;) {
+    const before = fileSize(dest);
+    try {
+      await downloadAttempt(asset, dest, before, o.idleMs ?? DOWNLOAD_IDLE_MS, o.onProgress);
+      return;
+    } catch (err) {
+      if (err instanceof DownloadRefused) throw err;
+      fruitless = fileSize(dest) > before ? 0 : fruitless + 1;
+      if (fruitless >= attempts) throw err;
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
+  }
+}
+
+async function downloadAttempt(
   asset: ReleaseAsset,
   dest: string,
-  timeoutMs = 600_000,
-  onProgress?: OnProgress,
+  have: number,
+  idleMs: number,
+  onProgress: OnProgress | undefined,
 ): Promise<void> {
   const token = releaseToken();
   const headers: Record<string, string> = { "User-Agent": "agent-hive" };
@@ -392,29 +453,77 @@ export async function download(
     headers.Accept = "application/octet-stream";
     headers.Authorization = `Bearer ${token}`;
   }
-  const response = await fetch(token ? asset.url : asset.downloadUrl, {
-    headers,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!response.ok || !response.body) {
-    throw new Error(`download failed: ${asset.name}: HTTP ${response.status}`);
-  }
-  const length = response.headers.get("content-length");
-  const total = length !== null && /^\d+$/.test(length) ? Number(length) : undefined;
-  let received = 0;
-  if (onProgress) onProgress({ received, total });
-  async function* counted(source: AsyncIterable<Buffer | string>): AsyncIterable<Buffer | string> {
-    for await (const chunk of source) {
-      received += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.length;
-      if (onProgress) onProgress({ received, total });
-      yield chunk;
+  if (have > 0) headers.Range = `bytes=${have}-`;
+
+  // One timer for the whole attempt, re-armed by every chunk: it fires only when nothing arrives
+  // for idleMs, whether waiting for the response or in the middle of the body.
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const arm = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(
+      () => controller.abort(new Error(`download stalled: ${asset.name}: no data for ${Math.round(idleMs / 1000)}s`)),
+      idleMs,
+    );
+  };
+  arm();
+  try {
+    const response = await fetch(token ? asset.url : asset.downloadUrl, { headers, signal: controller.signal });
+    const discard = async (): Promise<void> => {
+      await response.body?.cancel().catch(() => {});
+    };
+
+    let start = 0;
+    let total: number | undefined;
+    if (have > 0 && response.status === 206) {
+      const m = /^bytes (\d+)-\d+\/(\d+|\*)$/.exec(response.headers.get("content-range") ?? "");
+      if (!m || Number(m[1]) !== have) {
+        // A range we did not ask for: start this file again rather than splice it wrongly.
+        await discard();
+        rmSync(dest, { force: true });
+        throw new Error(`download failed: ${asset.name}: unexpected Content-Range`);
+      }
+      start = have;
+      total = m[2] === "*" ? undefined : Number(m[2]);
+    } else if (have > 0 && response.status === 416) {
+      // Nothing left past `have`: either the file is complete (SHA256SUMS will say) or it is
+      // not the file the server has, and starting over is the only way forward.
+      await discard();
+      const m = /^bytes \*\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+      if (m && Number(m[1]) === have) return;
+      rmSync(dest, { force: true });
+      throw new Error(`download failed: ${asset.name}: HTTP 416`);
+    } else if (!response.ok || !response.body) {
+      await discard();
+      const message = `download failed: ${asset.name}: HTTP ${response.status}`;
+      // A server error or rate limit may pass; anything else will not.
+      if (response.status >= 500 || response.status === 429) throw new Error(message);
+      throw new DownloadRefused(message);
+    } else {
+      // 200: the whole file, from the start, even if we asked for a range.
+      const length = response.headers.get("content-length");
+      total = length !== null && /^\d+$/.test(length) ? Number(length) : undefined;
     }
+    if (!response.body) throw new Error(`download failed: ${asset.name}: empty response`);
+
+    let received = start;
+    if (onProgress) onProgress({ received, total });
+    async function* counted(source: AsyncIterable<Buffer | string>): AsyncIterable<Buffer | string> {
+      for await (const chunk of source) {
+        arm();
+        received += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.length;
+        if (onProgress) onProgress({ received, total });
+        yield chunk;
+      }
+    }
+    await pipeline(
+      Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
+      (source) => counted(source as AsyncIterable<Buffer | string>),
+      createWriteStream(dest, { flags: start > 0 ? "a" : "w" }),
+    );
+  } finally {
+    clearTimeout(timer);
   }
-  await pipeline(
-    Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
-    (source) => counted(source as AsyncIterable<Buffer | string>),
-    createWriteStream(dest),
-  );
 }
 
 /**
@@ -425,7 +534,6 @@ export async function ensureRootfs(
   rel: Release,
   rver: string,
   sums: Map<string, string>,
-  tmp: string,
   onProgress?: OnProgress,
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
@@ -439,10 +547,17 @@ export async function ensureRootfs(
       `release has no rootfs ${rver} for ${platform === "darwin" ? "macOS (arm64)" : "Linux (x86_64)"} (${name})`,
     );
   }
-  const file = join(tmp, name);
-  await download(asset, file, 600_000, onProgress);
+  // The image is the big download, so it is kept outside this run's temp folder: a run that is
+  // stopped or loses its connection leaves the part it got, and the next one asks only for the
+  // rest. The name is content-addressed (the rootfs id), and SHA256SUMS checks the whole file.
+  mkdirSync(downloadsDir(), { recursive: true });
+  const file = join(downloadsDir(), `${name}.part`);
+  await download(asset, file, { onProgress, resume: true });
   const actual = await sha256File(file);
-  if (actual !== sums.get(name)) throw new Error(`checksum mismatch: ${name}`);
+  if (actual !== sums.get(name)) {
+    rmSync(file, { force: true });
+    throw new Error(`checksum mismatch: ${name}`);
+  }
 
   const dir = join(rootfsDir(), `.tmp-${rver}`);
   rmSync(dir, { recursive: true, force: true });
@@ -452,17 +567,20 @@ export async function ensureRootfs(
     await pipeline(createReadStream(file), createGunzip(), createWriteStream(image));
     if (!isExt4Image(image)) {
       rmSync(dir, { recursive: true, force: true });
+      rmSync(file, { force: true });
       throw new Error(`bad VM image (not ext4): ${name}`);
     }
   } else {
     execFileSync("tar", ["-xzf", file, "-C", dir, "--no-same-owner"]);
     if (!existsSync(join(dir, "usr/local/bin/hive-vm-init"))) {
       rmSync(dir, { recursive: true, force: true });
+      rmSync(file, { force: true });
       throw new Error("bad rootfs archive");
     }
   }
   writeFileSync(join(dir, ".complete"), "");
   renameSync(dir, dest);
+  rmSync(file, { force: true });
 }
 
 /**
@@ -536,7 +654,7 @@ export async function installRelease(
 
     const rver = readFileSync(join(dest, "ROOTFS_VERSION"), "utf8").trim();
     if (rver !== "none") {
-      await ensureRootfs(rel, rver, parseSums(sums.toString("utf8")), tmp, o.onProgress, platform);
+      await ensureRootfs(rel, rver, parseSums(sums.toString("utf8")), o.onProgress, platform);
     }
     return dest;
   } finally {
@@ -593,7 +711,7 @@ export async function setupRootfs(
     await download(bundleAsset, bundlePath);
     const signed = await verifyBundleAny(sums, readFileSync(bundlePath, "utf8"), identities, o.verify);
     if (!signed) throw new Error("release signature check failed");
-    await ensureRootfs(rel, rver, parseSums(sums.toString("utf8")), tmp, o.onProgress, platform);
+    await ensureRootfs(rel, rver, parseSums(sums.toString("utf8")), o.onProgress, platform);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -705,6 +823,16 @@ export function prune(): void {
       if (!/^[0-9a-f]{12}$/.test(entry.name)) continue;
       if (keepRootfs.has(entry.name)) continue;
       rmSync(join(rootfsDir(), entry.name), { recursive: true, force: true });
+    }
+  }
+
+  // A partial download is worth keeping only for a rootfs one of those versions still needs.
+  if (existsSync(downloadsDir())) {
+    for (const entry of readdirSync(downloadsDir(), { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const m = /^hive-rootfs-([0-9a-f]{12})-.+\.part$/.exec(entry.name);
+      if (m && keepRootfs.has(m[1])) continue;
+      rmSync(join(downloadsDir(), entry.name), { force: true });
     }
   }
 }

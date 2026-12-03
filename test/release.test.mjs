@@ -138,9 +138,40 @@ async function listenOnEphemeralPort(handler) {
   throw new Error("could not start the local release server");
 }
 
+// Serve `body` the way GitHub's download host does: the whole file, or the part a Range asks for.
+function serveBody(req, res, body) {
+  const m = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+  if (m) {
+    const start = Number(m[1]);
+    if (start >= body.length) {
+      res.writeHead(416, { "content-range": `bytes */${body.length}` }).end();
+      return;
+    }
+    res.writeHead(206, {
+      "content-type": "application/octet-stream",
+      "content-length": body.length - start,
+      "content-range": `bytes ${start}-${body.length - 1}/${body.length}`,
+    });
+    res.end(body.subarray(start));
+    return;
+  }
+  res.writeHead(200, { "content-type": "application/octet-stream", "content-length": body.length });
+  res.end(body);
+}
+
+// The download tests answer /hook/ requests themselves; each request's Range header is recorded.
+let downloadHook = null;
+const hookRanges = [];
+const openSockets = new Set();
+
 const server = await listenOnEphemeralPort((req, res) => {
   const path = new URL(req.url, "http://127.0.0.1").pathname;
   requestCounts.set(path, (requestCounts.get(path) ?? 0) + 1);
+  if (path.startsWith("/hook/") && downloadHook) {
+    hookRanges.push(req.headers.range ?? null);
+    downloadHook(req, res, hookRanges.length);
+    return;
+  }
 
   if (current === null) {
     res.writeHead(404).end();
@@ -162,8 +193,7 @@ const server = await listenOnEphemeralPort((req, res) => {
       res.writeHead(404).end();
       return;
     }
-    res.writeHead(200, { "content-type": "application/octet-stream" });
-    res.end(body);
+    serveBody(req, res, body);
     return;
   }
   res.writeHead(404).end();
@@ -173,7 +203,14 @@ baseUrl = `http://127.0.0.1:${server.address().port}`;
 process.env.HIVE_RELEASE_API = baseUrl;
 process.env.HIVE_RELEASE_REPO = "o/r";
 
-after(() => new Promise((resolve) => server.close(resolve)));
+server.on("connection", (socket) => {
+  openSockets.add(socket);
+  socket.on("close", () => openSockets.delete(socket));
+});
+after(() => {
+  for (const socket of openSockets) socket.destroy();
+  return new Promise((resolve) => server.close(resolve));
+});
 
 const release = await import("../dist/release.js");
 
@@ -280,14 +317,14 @@ test("ensureRootfs installs the macOS image and setupRootfs links current.img", 
   current = makeRelease("2.0.0", rver, { image: {} });
   const rel = await release.fetchRelease();
   const sums = release.parseSums(current.files.get("SHA256SUMS").toString("utf8"));
-  const tmp = mkdtempSync(join(root, "image-dl-"));
   const name = release.rootfsAssetName(rver, "darwin");
   const hits = requestCounts.get("/dl/" + name) ?? 0;
-  await release.ensureRootfs(rel, rver, sums, tmp, undefined, "darwin");
+  await release.ensureRootfs(rel, rver, sums, undefined, "darwin");
   const image = join(release.rootfsDir(), rver, "rootfs.img");
   assert.ok(existsSync(join(release.rootfsDir(), rver, ".complete")));
   assert.equal(release.isExt4Image(image), true);
   assert.equal(requestCounts.get("/dl/" + name), hits + 1);
+  assert.equal(existsSync(join(release.downloadsDir(), `${name}.part`)), false, "the partial is removed once installed");
 
   // The same rootfs, already installed, is linked without a second download.
   const bundle = mkdtempSync(join(root, "image-bundle-"));
@@ -309,9 +346,8 @@ test("ensureRootfs rejects a macOS image that is not ext4", async () => {
   current = makeRelease("2.1.0", rver, { image: { badMagic: true } });
   const rel = await release.fetchRelease();
   const sums = release.parseSums(current.files.get("SHA256SUMS").toString("utf8"));
-  const tmp = mkdtempSync(join(root, "bad-image-"));
   await assert.rejects(
-    () => release.ensureRootfs(rel, rver, sums, tmp, undefined, "darwin"),
+    () => release.ensureRootfs(rel, rver, sums, undefined, "darwin"),
     /not ext4/,
   );
   assert.equal(existsSync(join(release.rootfsDir(), rver)), false);
@@ -322,9 +358,8 @@ test("ensureRootfs names the missing asset for the platform", async () => {
   current = makeRelease("2.2.0", rver);
   const rel = await release.fetchRelease();
   const sums = release.parseSums(current.files.get("SHA256SUMS").toString("utf8"));
-  const tmp = mkdtempSync(join(root, "no-image-"));
   await assert.rejects(
-    () => release.ensureRootfs(rel, rver, sums, tmp, undefined, "darwin"),
+    () => release.ensureRootfs(rel, rver, sums, undefined, "darwin"),
     /no rootfs .*macOS.*linux-arm64\.img\.gz/,
   );
 });
@@ -534,4 +569,158 @@ test("missingLibraryHint names the package manager's install command", () => {
   assert.equal(release.missingLibraryHint("libatomic.so.1", "ID=arch\n"), "sudo pacman -S gcc-libs");
   assert.match(release.missingLibraryHint("libatomic.so.1", ""), /libatomic\.so\.1/);
   assert.equal(release.missingLibraryHint("libz.so.1", "ID=ubuntu\n"), "your distro's package for libz.so.1");
+});
+
+// --- download: a stall limit instead of a total one, and resuming ----------------------------
+
+const DL_BODY = Buffer.from(Array.from({ length: 64 * 1024 }, (_, i) => (i * 7) % 251));
+
+function hookAsset(name = "blob.bin") {
+  return { name, url: `${baseUrl}/hook/${name}`, downloadUrl: `${baseUrl}/hook/${name}` };
+}
+
+async function withHook(hook, fn) {
+  hookRanges.length = 0;
+  downloadHook = hook;
+  try {
+    return await fn();
+  } finally {
+    downloadHook = null;
+  }
+}
+
+test("download keeps going past the idle limit while data keeps arriving", async () => {
+  const dest = join(mkdtempSync(join(root, "dl-slow-")), "blob.bin");
+  const pieces = 6;
+  const size = DL_BODY.length / pieces;
+  const started = Date.now();
+  await withHook(
+    (req, res) => {
+      res.writeHead(200, { "content-length": DL_BODY.length });
+      let i = 0;
+      const next = () => {
+        res.write(DL_BODY.subarray(i * size, (i + 1) * size));
+        if (++i < pieces) setTimeout(next, 60);
+        else res.end();
+      };
+      next();
+    },
+    () => release.download(hookAsset(), dest, { idleMs: 200 }),
+  );
+  // Longer in total than the idle limit, and it still finished in one attempt.
+  assert.ok(Date.now() - started > 200);
+  assert.deepEqual(readFileSync(dest), DL_BODY);
+  assert.deepEqual(hookRanges, [null]);
+});
+
+test("a download that gets nothing fails as stalled after its attempts", async () => {
+  const dest = join(mkdtempSync(join(root, "dl-stall-")), "blob.bin");
+  await withHook(
+    (req, res) => {
+      // Headers, then silence: the connection stays open and no byte ever comes.
+      res.writeHead(200, { "content-length": DL_BODY.length });
+      res.flushHeaders();
+    },
+    () =>
+      assert.rejects(
+        () => release.download(hookAsset(), dest, { idleMs: 100, attempts: 2, retryDelayMs: 0 }),
+        /download stalled: blob\.bin: no data/,
+      ),
+  );
+  assert.equal(hookRanges.length, 2);
+});
+
+test("a dropped connection resumes from where it stopped", async () => {
+  const dest = join(mkdtempSync(join(root, "dl-drop-")), "blob.bin");
+  const half = DL_BODY.length / 2;
+  await withHook(
+    (req, res, n) => {
+      if (n === 1) {
+        res.writeHead(200, { "content-length": DL_BODY.length });
+        res.write(DL_BODY.subarray(0, half), () => setTimeout(() => res.socket.destroy(), 50));
+        return;
+      }
+      serveBody(req, res, DL_BODY);
+    },
+    () => release.download(hookAsset(), dest, { retryDelayMs: 0 }),
+  );
+  assert.deepEqual(readFileSync(dest), DL_BODY);
+  assert.equal(hookRanges.length, 2);
+  assert.match(hookRanges[1], /^bytes=\d+-$/);
+  assert.ok(Number(/\d+/.exec(hookRanges[1])[0]) > 0, "the second request asks only for the rest");
+});
+
+test("resume continues a partial file an earlier run left", async () => {
+  const dest = join(mkdtempSync(join(root, "dl-resume-")), "blob.bin");
+  writeFileSync(dest, DL_BODY.subarray(0, 1000));
+  await withHook(
+    (req, res) => serveBody(req, res, DL_BODY),
+    () => release.download(hookAsset(), dest, { resume: true }),
+  );
+  assert.deepEqual(hookRanges, ["bytes=1000-"]);
+  assert.deepEqual(readFileSync(dest), DL_BODY);
+});
+
+test("without resume a leftover file is replaced, and a server ignoring Range restarts it", async () => {
+  const dir = mkdtempSync(join(root, "dl-restart-"));
+  const fresh = join(dir, "fresh.bin");
+  writeFileSync(fresh, Buffer.from("stale bytes from something else"));
+  await withHook(
+    (req, res) => serveBody(req, res, DL_BODY),
+    () => release.download(hookAsset(), fresh),
+  );
+  assert.deepEqual(hookRanges, [null]);
+  assert.deepEqual(readFileSync(fresh), DL_BODY);
+
+  const ignored = join(dir, "ignored.bin");
+  writeFileSync(ignored, Buffer.from("partial"));
+  await withHook(
+    (req, res) => {
+      res.writeHead(200, { "content-length": DL_BODY.length });
+      res.end(DL_BODY);
+    },
+    () => release.download(hookAsset(), ignored, { resume: true }),
+  );
+  assert.deepEqual(hookRanges, ["bytes=7-"]);
+  assert.deepEqual(readFileSync(ignored), DL_BODY, "a 200 answer is the whole file, written from the start");
+});
+
+test("a complete partial file is accepted when the server has nothing past it", async () => {
+  const dest = join(mkdtempSync(join(root, "dl-done-")), "blob.bin");
+  writeFileSync(dest, DL_BODY);
+  await withHook(
+    (req, res) => serveBody(req, res, DL_BODY),
+    () => release.download(hookAsset(), dest, { resume: true }),
+  );
+  assert.deepEqual(hookRanges, [`bytes=${DL_BODY.length}-`]);
+  assert.deepEqual(readFileSync(dest), DL_BODY);
+});
+
+test("a refused download is not retried, a server error is", async () => {
+  const dir = mkdtempSync(join(root, "dl-http-"));
+  await withHook(
+    (req, res) => res.writeHead(404).end(),
+    () =>
+      assert.rejects(
+        () => release.download(hookAsset(), join(dir, "a.bin"), { retryDelayMs: 0 }),
+        /download failed: blob\.bin: HTTP 404/,
+      ),
+  );
+  assert.equal(hookRanges.length, 1);
+
+  await withHook(
+    (req, res, n) => (n === 1 ? res.writeHead(503).end() : serveBody(req, res, DL_BODY)),
+    () => release.download(hookAsset(), join(dir, "b.bin"), { retryDelayMs: 0 }),
+  );
+  assert.equal(hookRanges.length, 2);
+  assert.deepEqual(readFileSync(join(dir, "b.bin")), DL_BODY);
+});
+
+test("prune removes partial downloads no kept version needs", () => {
+  const dir = release.downloadsDir();
+  mkdirSync(dir, { recursive: true });
+  const stale = join(dir, "hive-rootfs-000000000000-linux-arm64.img.gz.part");
+  writeFileSync(stale, "x");
+  release.prune();
+  assert.equal(existsSync(stale), false);
 });
