@@ -1,0 +1,163 @@
+name: macOS bundle (arm64)
+
+# Builds the macOS app bundle and its arm64 VM image on GitHub's runners. It is reusable so one
+# place builds the bundle: `test.yml` calls it so a test build carries both platforms, and the
+# manual `macos-release` workflow calls it to check the macOS build without publishing anything.
+#
+# When the caller passes `linux_assets`, that artifact (the test build's `release/<version>/`) is
+# unpacked first, so `scripts/build-release-macos.sh` adds the macOS assets to the Linux ones and
+# writes one `SHA256SUMS` covering both platforms. The arm64 image comes from macos-image.yml;
+# macOS has no mkfs, so it is always built on Linux arm64.
+#
+# GitHub's runners cannot nest Hypervisor.framework, so the bundle is started and its signatures
+# are checked here, but only a Mac can boot its VM: `npm run smoke:macos` before promoting.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to build (empty is the next patch, from scripts/release-rootfs.mjs)
+        required: false
+        type: string
+        default: ""
+      ref:
+        description: Commit to build (empty is the commit that triggered the run)
+        required: false
+        type: string
+        default: ""
+      linux_assets:
+        description: Artifact holding the Linux release/<version>/ files to add the macOS assets to
+        required: false
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build (empty is the next patch, from scripts/release-rootfs.mjs)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# No concurrency group of its own: test.yml's group already lets a newer test build supersede an
+# older one, and a shared group here would let a test build cancel a manual macOS check (or a
+# pending manual check replace a pending test build's bundle) on the same ref.
+
+jobs:
+  image:
+    uses: ./.github/workflows/macos-image.yml
+    with:
+      ref: ${{ inputs.ref }}
+
+  bundle:
+    needs: image
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Empty checks out the triggering commit, as before; test.yml passes the commit its Linux
+          # half was built from.
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - id: node
+        run: echo "version=$(node -p "require('./versions.json').node")" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+      - run: npm ci
+
+      # A test build names the version it was made for, so the two platforms cannot disagree. A
+      # manual run works it out the same way test.yml does, so it never falls back to the stale
+      # number in package.json.
+      - id: version
+        name: Work out the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version=$WANTED
+          if [ -z "$version" ]; then
+            gh release list --repo "${{ github.repository }}" --limit 200 --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags.txt"
+            version=$(
+              node --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                import { nextStableVersion } from "./scripts/release-rootfs.mjs";
+                const tags = readFileSync(process.env.RUNNER_TEMP + "/tags.txt", "utf8").split("\n").filter(Boolean);
+                const fallback = JSON.parse(readFileSync("./package.json", "utf8")).version;
+                console.log(nextStableVersion(tags, fallback));
+              '
+            )
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Unpack the Linux assets
+        if: inputs.linux_assets != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.linux_assets }}
+          # Unpacked at the workspace root, so the Linux files land in release/<version>/ where
+          # the build script expects to find them.
+          path: .
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hive-rootfs-image-${{ github.sha }}
+          path: build/rootfs-image
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/native-macos
+          key: native-macos-${{ hashFiles('versions.json', 'vm/hive-vm.c', 'vm/build.sh', 'scripts/build-native-macos.sh') }}
+
+      - name: Build the macOS bundle
+        env:
+          # The Linux build in the same directory already fetched the GPL sources; the merged
+          # SHA256SUMS lists the ones it finds, so nothing is downloaded twice.
+          HIVE_RELEASE_SKIP_SOURCES: ${{ inputs.linux_assets != '' && '1' || '' }}
+          HIVE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          if [ -n "${{ inputs.linux_assets }}" ] && [ ! -d "release/$HIVE_RELEASE_VERSION" ]; then
+            echo "the ${{ inputs.linux_assets }} artifact has no release/$HIVE_RELEASE_VERSION/; it was built for another version" >&2
+            exit 1
+          fi
+          images=(build/rootfs-image/*.img.gz)
+          if [ "${#images[@]}" -ne 1 ]; then
+            echo "expected one .img.gz from the image job, found ${#images[@]}" >&2
+            exit 1
+          fi
+          bash scripts/build-release-macos.sh --rootfs-image "${images[0]}"
+
+      - name: Check the bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          dir="release/$VERSION"
+          # One SHA256SUMS covers both platforms when the Linux assets were unpacked, so this also
+          # proves the Linux files still match the sums this build wrote.
+          ( cd "$dir" && shasum -a 256 -c SHA256SUMS )
+          app="$dir/hive-$VERSION-darwin-arm64.tar.gz"
+          tar -tzf "$app" | grep -qx "hive-$VERSION/bin/hive"
+          tar -xzf "$app" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/hive-$VERSION/bin/hive" --version
+          codesign --verify --strict "$RUNNER_TEMP/hive-$VERSION/libexec/hive-vm"
+          codesign --verify --strict "$RUNNER_TEMP/hive-$VERSION/lib/libkrun.1.dylib"
+
+      - name: Upload the macOS bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The whole release directory: the macOS assets, the merged SHA256SUMS, and the Linux
+          # files too when the caller passed them, so one artifact is the complete test build.
+          # package.json pins the artifact's root to the workspace, so the archive holds
+          # release/<version>/... and the caller can fetch it back where it belongs.
+          name: hive-macos-bundle-${{ github.sha }}
+          path: |
+            release/
+            package.json
+          retention-days: 14

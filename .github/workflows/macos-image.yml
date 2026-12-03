@@ -4,21 +4,28 @@ name: macOS VM image (arm64)
 # no mkfs, so the image is built on Linux arm64: the sandbox image natively, then the ext4 image.
 # GitHub arm64 runners cannot nest Hypervisor.framework, so this job checks the image and the
 # guest tools but does not boot the VM; a Mac does that by hand.
-# Manual, or called by macos-release.yml. It used to run on every `image/**` change, on the pull
-# request and again on the merge, at ~15 minutes on a scarce arm64 runner — for a platform no one
-# can install yet (there is no macOS release). The Debian image is checked on Linux by ci.yml.
+# Manual, or called by macos-bundle.yml, which test.yml runs for every test build that carries the
+# macOS bundle and macos-release.yml runs on demand. It used to run on every `image/**` change, on
+# the pull request and again on the merge, at ~15 minutes on a scarce arm64 runner. The Debian
+# image is checked on Linux by ci.yml.
 on:
   workflow_call:
+    inputs:
+      ref:
+        description: Commit to build (empty is the commit that triggered the run)
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-image-${{ github.ref }}
-  # A pull request supersedes itself; a release build calling this workflow must not cancel a
-  # direct image run on the same ref (or be cancelled by one).
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # github.workflow is the caller's name when this is called, so a test build, a manual macOS
+  # check and a direct image run each get their own group and never cancel or replace each other.
+  group: macos-image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   image:
@@ -26,6 +33,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"

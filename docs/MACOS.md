@@ -5,10 +5,11 @@
 > tried and measured on the earlier base; the mechanics (case-insensitive APFS, ownership, device
 > nodes) still apply.
 
-**Status: Phases 0–2 are done (November 2026); Phase 3 has a green macOS test suite, while the
-run image and `/proc`-free recovery are still open. Phase 4's native build, release bundle,
-installer and CI build are in place; the signed public macOS release is the remaining distribution
-step.** On an M4, hive's own launcher boots a read-only ext4 image with the implicit vsock disabled
+**Status: Phases 0–2 are done (November 2026); Phase 3 fixed the macOS test failures but the run
+image and `/proc`-free recovery are still open. Phase 4's native build, release bundle, installer
+and CI build are in place, and every test build now carries the macOS bundle, which promotion
+publishes with the Linux assets. What is left of distribution is notarization for a Developer ID
+build (releases are ad-hoc signed).** On an M4, hive's own launcher boots a read-only ext4 image with the implicit vsock disabled
 and one vsock port wired to hive's egress proxy, and a real `runSandbox` run passes the negative
 network tests (`npm run smoke:macos`). The CI-built arm64 Fedora image boots the same way,
 `hive setup` installs it as a `.img.gz`, and a locally built `hive-<version>-darwin-arm64`
@@ -481,10 +482,13 @@ remaining step.**
 - `install-cli.sh` now installs the `darwin-arm64` bundle on Apple silicon: it uses
   `shasum -a 256`, adds `~/.local/bin` to `~/.zprofile`/`.zshrc`, downloads the ~610 MB arm64
   image and checks Hypervisor.framework instead of KVM/pasta.
-- `.github/workflows/macos-release.yml` (manual dispatch) reuses the arm64 image job, builds the
-  bundle on `macos-15`, checks the tarball and signatures, and uploads it as a workflow artifact.
-  It cannot boot HVF on GitHub's runners, and it writes an unsigned `SHA256SUMS`: a distributable
-  release is still built on a Mac, then signed keyless by `promote.yml`.
+- `.github/workflows/macos-bundle.yml` builds the arm64 image (`macos-image.yml` on
+  `ubuntu-24.04-arm`) and the bundle on `macos-15`, checks the tarball and signatures, and uploads
+  the release directory as a workflow artifact. `test.yml` calls it for every test build that is
+  not filtered out, so promoting that build publishes the macOS assets with the Linux ones; and
+  `.github/workflows/macos-release.yml` (manual dispatch) calls it on its own for macOS work. It
+  cannot boot HVF on GitHub's runners, and the `SHA256SUMS` it writes is unsigned: `promote.yml`
+  signs what it copies.
 - Docs: the macOS section in `docs/INSTALL.md`, the README, `AGENTS.md`, `docs/RELEASING.md`
   and this page.
 - Later: publish and notarize a Developer ID build for distribution; Homebrew tap or cask; wire
@@ -499,10 +503,14 @@ remaining step.**
 | Image | a CI-built `hive-rootfs-<id>-linux-arm64.img.gz` (~604 MB), ext4 superblock, `current.img` install path and a `rootfs-info.json` image-tree check |
 | Installer | the macOS branch installs a fake release under a temp HOME, picks the darwin asset, verifies with `shasum`, and writes the zsh PATH line once |
 | Isolation | `npm run smoke:macos` on the M4: no IP network, TSI off, proxy 200, LAN/metadata 403, direct LAN/public/DNS/ping refused (10/10) |
-| CI build | `macos-release.yml` builds the image on `ubuntu-24.04-arm` and the bundle on `macos-15`, and checks the tarball with `shasum` and the code signatures. It writes an unsigned `SHA256SUMS`. |
+| CI build | `macos-bundle.yml` builds the image on `ubuntu-24.04-arm` and the bundle on `macos-15`, and checks the tarball with `shasum` and the code signatures. `test.yml` runs it with every test build. It writes an unsigned `SHA256SUMS`, which `promote.yml` signs. |
 
-**Remaining:** a signed, published macOS release (and notarization for a Developer ID build) is
-what a user can download; the build and install code is ready for it.
+**Done since:** `test.yml` builds the macOS bundle with every test build (through the reusable
+`macos-bundle.yml`, skipped by a path filter when the merge cannot change it) and merges it with
+the Linux files into one `SHA256SUMS`, so promoting that build publishes both platforms. What
+remains is notarization for a Developer ID build: ad-hoc signed, `install-cli.sh` and `hive update`
+work because neither sets `com.apple.quarantine`, and a browser download needs the `xattr`
+workaround in [INSTALL.md](INSTALL.md).
 
 **Total: roughly 3–4 weeks** after the spike. The security/networking work (Phases 0–1) carries
 almost all of the risk; Phases 2–4 are packaging and filesystem plumbing.

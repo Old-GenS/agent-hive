@@ -130,9 +130,10 @@ and an unsigned `SHA256SUMS`. The `macos-release` workflow builds and checks the
 GitHub's `macos-15` runners and uploads it as a workflow artifact; it cannot boot
 Hypervisor.framework there, so boot it on a Mac.
 
-> **Not yet published:** `install-cli.sh` already selects the macOS arm64 asset on Apple silicon,
-> but there is no stable macOS release to download yet. Until one is published, build from source
-> as above.
+> **Which releases carry macOS:** `install-cli.sh` selects the macOS arm64 asset on Apple silicon.
+> A stable release has one only when the test build it was promoted from included the macOS bundle
+> (see [RELEASING.md](RELEASING.md#macos-builds)). If the release you are installing does not, the
+> installer says so and the source build above is the route.
 
 The bundles are **ad-hoc signed, not notarized**. On your own Mac that is enough; if macOS
 quarantines a downloaded bundle and refuses to start it, allow it under **System Settings › Privacy
