@@ -30,7 +30,7 @@
   },
   "rust": "1.100.1",
   "buildImage": "quay.io/pypa/manylinux_2_28_x86_64@sha256:20b14c7172d4a8bb3f24aeb822d14a3b1f8c1868382a4be73f4db74c3df6b2c3",
-  "node": "26.13.1",
+  "node": "26.14.0",
   "skip": {
     "libkrunfw": {
       "5.6.4": "boots, but DNS fails inside the VM (tested November 2026); stay on 5.6.2 until a newer release passes the VM DNS check"
