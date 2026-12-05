@@ -63,6 +63,26 @@ A tool that runs [pi](https://pi.dev) on a repo inside a throwaway microVM.
   Actions page, and a wrong guess is expensive.
 - **If the request is ambiguous, ask — do not build.** A guess that lands as a PR is worse than a
   question.
+- **Don't propose more release or CI process unless something breaks.** The test channel exists so
+  features can land without a release. Keep `main` releasable: a big unfinished feature stays on a
+  branch or behind an off-by-default setting. Parked on purpose, not to be pushed: an attestation
+  between `test.yml` and `promote.yml`; splitting `test.yml` so its build steps don't run with
+  release-write permission; macOS `SHA256SUMS` signing; a pi lockfile; moving the VM's Node
+  (NodeSource 24 in `image/Containerfile`) to 26.
+- **A runtime or dependency bump is not "fine" on version numbers and green CI alone.** Check the
+  shipped artifact itself (`readelf -d` NEEDED, a start in a bare container, as
+  `scripts/bundle-start-check.sh` does) before calling it safe.
+
+### The maintainer's `:8080` server
+
+On the maintainer's box, the `:8080` server (`agent-hive.service`, `HIVE_BUILD_CHANNEL=dev`, so it
+shows the DEV BUILD banner) runs `node dist/index.js` from the same checkout used for development.
+A build or test run on a feature branch rewrites that `dist/`, and the next restart serves it, and a
+restart interrupts active runs. Before restarting it: switch to `main` and pull, run
+`npm run build` **and** `npm run build:ui` (the web UI in `ui/dist` is built separately; a stale one
+silently lacks new UI features), and check that no run is active. Staging (`:8081`) is separate:
+`scripts/try-test-build.sh --serve --host 0.0.0.0`, stopped with Ctrl+C or
+`kill $(lsof -t -iTCP:8081 -sTCP:LISTEN)`.
 
 ## Layout
 
