@@ -28,7 +28,7 @@
     "url": "https://passt.top/passt/snapshot/passt-2026_10_02.cba3570.tar.xz",
     "sha256": "aa75616cc43925f0bd6c05bcfbbaecd77397c03d7bd23591b34ef535be5dfcdc"
   },
-  "rust": "1.100.1",
+  "rust": "1.101.0",
   "buildImage": "quay.io/pypa/manylinux_2_28_x86_64@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a",
   "node": "26.15.1",
   "skip": {
