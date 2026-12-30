@@ -6,20 +6,20 @@
     "commit": "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8"
   },
   "libkrunfw": {
-    "version": "5.6.2",
-    "url": "https://github.com/containers/libkrunfw/releases/download/v5.6.2/libkrunfw-x86_64.tgz",
-    "sha256": "016c32ddb2a28aa300382cab33352d63a41a901eb36ee8d1ca24b389791c8b91",
-    "source": "https://github.com/containers/libkrunfw/archive/refs/tags/v5.6.2.tar.gz",
+    "version": "5.6.5",
+    "url": "https://github.com/containers/libkrunfw/releases/download/v5.6.5/libkrunfw-x86_64.tgz",
+    "sha256": "ae915f3502df65758455cb34e7f3fd6d8c96ecc64134d2984bd728db94a45649",
+    "source": "https://github.com/containers/libkrunfw/archive/refs/tags/v5.6.5.tar.gz",
     "macos": {
       "aarch64": {
-        "url": "https://github.com/containers/libkrunfw/releases/download/v5.6.2/libkrunfw-prebuilt-aarch64.tgz",
-        "sha256": "adef6739cc3bda2a1b57f04c08ccbfdf206a6c831d76b32de1beddc0e7984e86"
+        "url": "https://github.com/containers/libkrunfw/releases/download/v5.6.5/libkrunfw-prebuilt-aarch64.tgz",
+        "sha256": "fd3aa2e6364c3baf69dc402e6c7ab24c594b528fd935fbe81bb8a37d21d94c5b"
       }
     },
     "linux": {
       "aarch64": {
-        "url": "https://github.com/containers/libkrunfw/releases/download/v5.6.2/libkrunfw-aarch64.tgz",
-        "sha256": "dea7905a167eee17d482200ea2fe15871aceb293b0674ac825ed7ae69759399f"
+        "url": "https://github.com/containers/libkrunfw/releases/download/v5.6.5/libkrunfw-aarch64.tgz",
+        "sha256": "454b0349fed72cb7815c4eb055ac0bbc1b0888c5fc4cc20990d656d9c98a85f1"
       }
     }
   },
@@ -33,7 +33,7 @@
   "node": "26.15.1",
   "skip": {
     "libkrunfw": {
-      "5.6.4": "boots, but DNS fails inside the VM (tested November 2026); stay on 5.6.2 until a newer release passes the VM DNS check"
+      "5.6.4": "boots, but DNS fails inside the VM (tested November 2026); 5.6.5 has the upstream TSI fix"
     }
   }
 }

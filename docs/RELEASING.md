@@ -87,8 +87,12 @@ Hypervisor.framework (including GitHub's macOS runners) it skips the launcher's 
 
 **Test a real VM before shipping a libkrun or libkrunfw bump**, including DNS and HTTPS from inside
 it: build checks and unit tests can't see a guest-kernel regression. libkrunfw 5.6.4 (November
-2026) booted fine but broke DNS in the VM, so the pin stays on 5.6.2, the version Fedora ships,
-until a newer one passes that check.
+2026) booted fine but broke DNS in the VM; 5.6.5 has the upstream fix. `scripts/vm-smoke.mjs`
+checks DNS in the VM (`direct-dns`) on every pull request that changes code.
+
+**Stay on libkrunfw 5 while libkrun is 1.x.** libkrun 1.x loads `libkrunfw.so.5` and libkrun 2 loads
+`libkrunfw.so.6`, so the two majors move together. `check-updates.mjs` does not know this: do not
+`--apply` a libkrunfw 6.
 
 ### Trying a test build
 
@@ -411,7 +415,7 @@ waiting for a test build, for working on the macOS side. It publishes nothing.
 | `release/<version>/hive-<version>-darwin-arm64.tar.gz` | The macOS arm64 app bundle: the same layout as the Linux one, with `lib/libkrun.1.dylib` and `lib/libkrunfw.5.dylib` (kept together), `libexec/node` for `darwin-arm64`, the ad-hoc-signed launcher and no pasta. |
 | `release/<version>/hive-rootfs-<rootfs-version>-linux-arm64.img.gz` | The macOS VM filesystem: a gzipped raw ext4 image attached read-only. Its name and `ROOTFS_VERSION` must match the darwin bundle. |
 | `release/<version>/libkrunfw-<version>-source.tar.gz` | libkrunfw's source at the pinned tag (GPL/LGPL corresponding source). |
-| `release/<version>/kernel-source-<file>` | The kernel tarball libkrunfw's `Makefile` downloads (its `KERNEL_REMOTE`); with libkrunfw's source (config and patches) it is the GPL-2.0 corresponding source. |
+| `release/<version>/kernel-source-<file>` | The kernel source libkrunfw's `Makefile` builds from: the tarball in its `KERNEL_REMOTE`, or the tag of libkrun's kernel fork that it clones (5.6.3 and newer). `scripts/kernel-remote.mjs` fetches it; with libkrunfw's source (config and patches) it is the GPL-2.0 corresponding source. |
 | `release/<version>/passt-<version>-source.tar.xz` | The passt source tarball (GPL-2.0-or-later / BSD-3-Clause corresponding source) the static `pasta` was built from. |
 | `release/<version>/SHA256SUMS` | SHA-256 of the app, the rootfs and the source tarballs. |
 | `release/<version>/SHA256SUMS.sigstore.json` | The keyless signature over `SHA256SUMS` (a sigstore bundle), verified by `hive update` against the release workflow's identity. |

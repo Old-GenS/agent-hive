@@ -539,7 +539,7 @@ Done in Phase 1 unless the row says otherwise.
 | `install-cli.sh` | **Phase 4:** the darwin-arm64 asset, `shasum -a 256`, zsh `PATH` and HVF advice (done) |
 | `scripts/build-native-macos.sh`, `scripts/build-release-macos.sh` (new) | **Phase 4:** build libkrun/libkrunfw/the launcher, then the signed bundle and image (done) |
 | `scripts/macos-smoke.mjs` (new) | **Phase 4:** the real-VM isolation check (`npm run smoke:macos`) |
-| `scripts/kernel-remote.mjs` (new) | reads libkrunfw's `KERNEL_REMOTE` without GNU make, for the macOS GPL source asset |
+| `scripts/kernel-remote.mjs` (new) | fetches the kernel source libkrunfw's `Makefile` names, without GNU make, for the GPL source asset |
 | `versions.json`, `scripts/check-updates.mjs` | **Phase 4:** arm64 pins and their digests (done) |
 | `.github/workflows/` | **Phase 3/4:** macOS unit-test job and arm64 rootfs image (done); the dispatchable macOS bundle build (done); macOS assets in a published release (open) |
 

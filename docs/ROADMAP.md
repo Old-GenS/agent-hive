@@ -143,8 +143,8 @@ This is what makes `hive` work beyond Fedora (Ubuntu, Debian, Mint, WSL2 with an
 - **Cost of this step:** whoever publishes releases has to rebuild them for libkrun security
   fixes, and the app download grows by about 15 MB (compressed). "Keeping it up to date" below
   automates that.
-- **libkrunfw is pinned to 5.6.2,** the version Fedora ships: 5.6.4 boots but breaks DNS in the
-  VM. A libkrun or libkrunfw bump needs a real run with DNS and HTTPS before it ships
+- **libkrunfw skips 5.6.4,** which boots but breaks DNS in the VM; 5.6.5 has the upstream fix.
+  libkrunfw 6 goes with libkrun 2. A libkrun or libkrunfw bump needs a real run with DNS and HTTPS before it ships
   (`docs/RELEASING.md`).
 - **Older pasta:** Ubuntu 24.04's pasta (February 2024) has no `--dns-host`; hive checks
   `pasta --help` and leaves it out, and that pasta then forwards to the host's first nameserver.
