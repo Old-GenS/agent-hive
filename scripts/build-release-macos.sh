@@ -180,13 +180,9 @@ else
   srcdir=$(mktemp -d)
   trap 'rm -rf "$stage" "$srcdir"' EXIT
   tar -xzf "$out/libkrunfw-$libkrunfw_version-source.tar.gz" -C "$srcdir" "$makefile"
-  # macOS's /usr/bin/make is GNU make 3.81, which predates --eval, so the small helper expands
-  # the Makefile's own variables (such as $(KERNEL_VERSION)) instead of running make.
-  kernel_remote=$(node scripts/kernel-remote.mjs "$srcdir/$makefile") \
-    || die "could not read KERNEL_REMOTE from $makefile"
+  node scripts/kernel-remote.mjs "$srcdir/$makefile" "$out" \
+    || die "could not fetch the kernel source $makefile names"
   rm -rf "$srcdir"
-  kernel_file=$(basename "$kernel_remote")
-  curl -fsSL -o "$out/kernel-source-$kernel_file" "$kernel_remote"
 fi
 
 # Recompute the sums over every asset in the release directory, so adding the macOS pieces to a

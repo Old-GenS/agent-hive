@@ -169,19 +169,12 @@ else
     echo "build-release: no Makefile in $libkrunfw_source" >&2
     exit 1
   fi
-  # Where libkrunfw's Makefile downloads its kernel source from, asked of make itself: the layout
-  # changes between libkrunfw versions (a kernel.org tarball plus patches/, or a patched fork).
+  # The Makefile says where the kernel source comes from; the layout changes between libkrunfw
+  # versions (a kernel.org tarball plus patches/, or a tag of a patched fork).
   srcdir=$(mktemp -d)
   tar -xzf "$out/libkrunfw-$libkrunfw_version-source.tar.gz" -C "$srcdir" "$makefile"
-  kernel_remote=$(make -s -C "$srcdir/$(dirname "$makefile")" \
-    --eval 'hive-print-kernel-remote: ; @echo $(KERNEL_REMOTE)' hive-print-kernel-remote)
+  node scripts/kernel-remote.mjs "$srcdir/$makefile" "$out"
   rm -rf "$srcdir"
-  if [[ "$kernel_remote" != https://* ]]; then
-    echo "build-release: could not read KERNEL_REMOTE from $makefile (got \"$kernel_remote\")" >&2
-    exit 1
-  fi
-  kernel_file=$(basename "$kernel_remote")
-  curl -fsSL -o "$out/kernel-source-$kernel_file" "$kernel_remote"
   # passt: build-native.sh kept the SHA-256 verified tarball it built pasta from; check it once
   # more on the way out, then publish it as the corresponding source.
   passt_source="$native/passt-$passt_version-source.tar.xz"

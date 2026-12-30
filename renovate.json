@@ -11,9 +11,9 @@
       "dependencyDashboardApproval": true
     },
     {
-      "description": "libkrunfw 5.6.4 boots but breaks DNS in the VM (docs/RELEASING.md).",
+      "description": "libkrunfw 5.6.4 boots but breaks DNS in the VM, and libkrun 1.x loads only libkrunfw 5: version 6 goes with libkrun 2 (docs/RELEASING.md).",
       "matchPackageNames": ["containers/libkrunfw"],
-      "allowedVersions": "<5.6.4"
+      "allowedVersions": ">=5.6.5 <6.0.0"
     },
     {
       "description": "These pins are several fields at once (version, URLs that embed it, a SHA-256). Renovate cannot update them together, and a half-updated pin must never be merged, so it lists them on the dashboard for `node scripts/check-updates.mjs --apply <component>`.",
