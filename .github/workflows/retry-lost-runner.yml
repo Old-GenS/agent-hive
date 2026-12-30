@@ -1,0 +1,66 @@
+name: Retry a test build that got no runner
+
+# GitHub sometimes has no macOS arm64 machine to give: after 15 minutes it drops the job ("was not
+# acquired by Runner of type hosted") and the whole test build fails without publishing, though no
+# code of ours ran. This starts that one job again. The Linux build and the VM image are kept from
+# the first attempt; only the lost job and the ones that wait for it (publish) run.
+#
+# It never retries a real failure: a job counts as lost only when no machine picked it up and no
+# step started.
+on:
+  workflow_run:
+    workflows: [Test build]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    # A run replaced by a newer merge ends as "cancelled", not "failure", and stays that way.
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start the lost job again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          MAX_ATTEMPTS: "4"
+        run: |
+          set -euo pipefail
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          api="repos/$GITHUB_REPOSITORY/actions"
+
+          # Jobs that ended badly, as "<id> <lost|failed> <name>".
+          bad=$(gh api "$api/runs/$RUN_ID/jobs?per_page=100" --jq '
+            .jobs[]
+            | select(.conclusion != "success" and .conclusion != "skipped")
+            | "\(.id) \(if .conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0
+                        then "lost" else "failed" end) \(.name)"')
+          echo "$bad"
+          if [ -z "$bad" ] || printf '%s\n' "$bad" | grep -qv '^[0-9]* lost '; then
+            say "Not retrying: this is a real failure, not a missing runner."
+            exit 0
+          fi
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            say "::warning::No runner after $ATTEMPT attempts. Re-run the failed job by hand later."
+            exit 0
+          fi
+          # Test builds share one concurrency group, so retrying an old run would cancel a newer
+          # one, and would publish older code as the newest test build.
+          newest=$(gh api "$api/workflows/$WORKFLOW_ID/runs?per_page=1" --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN_ID" ]; then
+            say "Not retrying: a newer test build ($newest) has replaced this one."
+            exit 0
+          fi
+          # Re-running a job also runs the jobs that depend on it. More than one lost job is
+          # handled by re-running everything that did not succeed.
+          if [ "$(printf '%s\n' "$bad" | wc -l)" -eq 1 ]; then
+            gh api -X POST "$api/jobs/${bad%% *}/rerun" --silent
+          else
+            gh api -X POST "$api/runs/$RUN_ID/rerun-failed-jobs" --silent
+          fi
+          say "No runner on attempt $ATTEMPT of $MAX_ATTEMPTS; started again: ${bad#* lost }"
