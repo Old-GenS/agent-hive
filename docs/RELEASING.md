@@ -378,6 +378,12 @@ The macOS job is skipped when the merge cannot have changed a macOS build (docs,
 installer, …): `test.yml`'s `changes` job compares the committed paths, and a manual dispatch takes
 `macos: auto | always | never` as an override. Scheduled and manual runs always build it.
 
+GitHub sometimes has no macOS machine free and drops the job after 15 minutes, which fails the test
+build before it publishes. `.github/workflows/retry-lost-runner.yml` starts just that job again, up
+to four attempts in all, keeping the finished Linux build and image. It leaves real failures alone,
+and a run that a newer merge has replaced. If all four attempts find no machine, use **Re-run failed
+jobs** on the run later (within 7 days, while its build files are kept).
+
 Promotion refuses a test build without the macOS bundle and arm64 image: the stable release becomes
 GitHub's "latest", and `install-cli.sh` and `hive update` on a Mac would find nothing to install.
 If the newest test build skipped macOS, run **Test build** with `macos: always` and promote that
